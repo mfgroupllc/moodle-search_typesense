@@ -180,7 +180,12 @@ class candidate_engine extends engine {
             $filters->candidatecourseids = $accessible;
         }
 
-        $params = $this->candidate_params($filters, $scope, $areas, $relaxedonly);
+        $paramfilters = $filters;
+        if ($relaxedonly) {
+            $paramfilters = clone $filters;
+            $paramfilters->skipproextend = true;
+        }
+        $params = $this->candidate_params($paramfilters, $scope, $areas);
         $documents = [];
         $seen = [];
 
@@ -447,18 +452,17 @@ class candidate_engine extends engine {
     /**
      * Build backend filters. These reduce candidates, but do not replace access checks.
      *
-     * @param \stdClass $filters Search filters.
+     * Keep this 3-parameter signature stable: released local_typesensepro subclasses override
+     * candidate_params(\stdClass $filters, ?array $scope, array $areas) and PHP requires declaration
+     * compatibility. Internal callers suppress pro_bridge::extend_candidate_params() via
+     * $filters->skipproextend = true instead of adding parameters.
+     *
+     * @param \stdClass $filters Search filters (optional skipproextend property skips Pro extension).
      * @param array|null $scope Resolved course restriction.
      * @param string[] $areas Enabled/requested areas.
-     * @param bool $skipproextend Skip pro_bridge::extend_candidate_params() (used on relaxed-only fallback).
      * @return array
      */
-    protected function candidate_params(
-        \stdClass $filters,
-        ?array $scope,
-        array $areas,
-        bool $skipproextend = false
-    ): array {
+    protected function candidate_params(\stdClass $filters, ?array $scope, array $areas): array {
         global $USER;
         $tick = chr(96);
         $quoted = array_map(function ($area) use ($tick) {
@@ -529,7 +533,7 @@ class candidate_engine extends engine {
         } else if (($filters->order ?? '') === self::SORT_DATE_ASC) {
             $params['sort_by'] = 'modified:asc';
         }
-        return $skipproextend ? $params : pro_bridge::extend_candidate_params($params, $filters, $scope, $areas);
+        return !empty($filters->skipproextend) ? $params : pro_bridge::extend_candidate_params($params, $filters, $scope, $areas);
     }
 
     /**

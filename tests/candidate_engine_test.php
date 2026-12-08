@@ -479,4 +479,49 @@ final class candidate_engine_test extends \advanced_testcase {
         $this->assertCount(1, $res7->results);
         $this->assertSame('Week 3 Grades Guide', $res7->results[0]->get('title'));
     }
+
+    /**
+     * Keep candidate_params() strictly 3-parameter so released local_typesensepro subclasses stay compatible.
+     *
+     * Released local_typesensepro v1.1.15 overrides candidate_params(\stdClass $filters, ?array $scope, array $areas)
+     * with three parameters; expanding the parent signature causes a PHP fatal declaration error on sites that
+     * upgrade search_typesense before local_typesensepro.
+     *
+     * @return void
+     */
+    public function test_candidate_params_signature_backwards_compatibility(): void {
+        $this->resetAfterTest();
+        $this->setAdminUser();
+
+        $method = new \ReflectionMethod(candidate_engine::class, 'candidate_params');
+        $this->assertSame(3, $method->getNumberOfParameters());
+        $this->assertSame(3, $method->getNumberOfRequiredParameters());
+
+        // Mimic released local_typesensepro subclass overriding the 3-parameter signature.
+        $subclass = new class extends candidate_engine {
+            /**
+             * Delegate with the 3-parameter signature used by Pro subclasses.
+             *
+             * @param \stdClass $filters Search filters.
+             * @param array|null $scope Course restriction.
+             * @param array $areas Search areas.
+             * @return array
+             */
+            protected function candidate_params(\stdClass $filters, ?array $scope, array $areas): array {
+                $localfilters = clone $filters;
+                $localfilters->skipproextend = true;
+                return parent::candidate_params($localfilters, $scope, $areas);
+            }
+        };
+        $ref = new \ReflectionMethod($subclass, 'candidate_params');
+        $ref->setAccessible(true);
+        $params = $ref->invoke(
+            $subclass,
+            (object)['q' => 'clarified guidelines'],
+            null,
+            ['mod_page-activity']
+        );
+        $this->assertSame('clarified guidelines', $params['q']);
+        $this->assertSame(0, $params['drop_tokens_threshold']);
+    }
 }
