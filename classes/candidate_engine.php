@@ -120,7 +120,8 @@ class candidate_engine extends engine {
         if ($normq === '' || $normq === '*' || $this->is_numeric_query($normq)) {
             return false;
         }
-        return preg_match('/\s+/u', $normq) === 1;
+        return preg_match('/\s+/u', $normq) === 1 &&
+            !self::has_alphanumeric_token($normq) && self::count_meaningful_tokens($normq) > 1;
     }
 
     /**
@@ -211,8 +212,8 @@ class candidate_engine extends engine {
                     $documents = array_merge($documents, $videodocs);
                 }
             }
-            $relaxedparams = $this->relaxed_params($params, $budgetstart);
-            $mintokens = $this->relaxed_min_tokens_matched((string)($relaxedparams['q'] ?? ''));
+            $relaxedparams = $this->build_relaxed_params($params, $filters, $scope, $areas, $page, $budgetstart);
+            $mintokens = $this->relaxed_min_tokens_matched((string)($filters->q ?? ''));
             $fallbackscan = $this->scan_candidates(
                 $relaxedparams,
                 $filters,
@@ -282,8 +283,8 @@ class candidate_engine extends engine {
                         $documents = array_merge($documents, $videodocs);
                     }
                 }
-                $relaxedparams = $this->relaxed_params($params, $budgetstart);
-                $mintokens = $this->relaxed_min_tokens_matched((string)($relaxedparams['q'] ?? ''));
+                $relaxedparams = $this->build_relaxed_params($params, $filters, $scope, $areas, $page, $budgetstart);
+                $mintokens = $this->relaxed_min_tokens_matched((string)($filters->q ?? ''));
                 $fallbackscan = $this->scan_candidates(
                     $relaxedparams,
                     $filters,
@@ -373,9 +374,9 @@ class candidate_engine extends engine {
                 }
                 $scanned++;
                 if (
-                    $mintokensmatched > 1 &&
-                    isset($hit['text_match_info']['tokens_matched']) &&
-                    (int)$hit['text_match_info']['tokens_matched'] < $mintokensmatched
+                    $mintokensmatched > 0 &&
+                    (!isset($hit['text_match_info']['tokens_matched']) ||
+                        (int)$hit['text_match_info']['tokens_matched'] < $mintokensmatched)
                 ) {
                     continue;
                 }
@@ -546,6 +547,7 @@ class candidate_engine extends engine {
     protected function relaxed_params(array $params, float $started): array {
         $relaxed = $params;
         unset($relaxed['page']);
+        $relaxed['q'] = self::strip_relaxed_stopwords((string)($relaxed['q'] ?? ''));
         $relaxed['drop_tokens_threshold'] = 1;
         $relaxed['drop_tokens_mode'] = $this->get_drop_tokens_mode();
         $relaxed['typo_tokens_threshold'] = max($this->get_typo_tokens_threshold(), static::FALLBACK_TYPO_THRESHOLD);
@@ -555,6 +557,33 @@ class candidate_engine extends engine {
         $remainingms = max(250, (int)round((static::TIME_BUDGET - (microtime(true) - $started)) * 1000));
         $relaxed['search_cutoff_ms'] = min(static::FALLBACK_CUTOFF_MS, $remainingms);
         return $relaxed;
+    }
+
+    /**
+     * Build relaxed parameters without Pro's vector query when searching beyond the first page.
+     *
+     * @param array $params Existing Typesense parameters.
+     * @param \stdClass $filters Search filters.
+     * @param array|null $scope Resolved course restriction.
+     * @param string[] $areas Enabled/requested areas.
+     * @param int $page Zero-based result page.
+     * @param float $started Request start microtime.
+     * @return array
+     */
+    protected function build_relaxed_params(
+        array $params,
+        \stdClass $filters,
+        ?array $scope,
+        array $areas,
+        int $page,
+        float $started
+    ): array {
+        if ($page > 0) {
+            $fallbackfilters = clone $filters;
+            $fallbackfilters->skipproextend = true;
+            $params = $this->candidate_params($fallbackfilters, $scope, $areas);
+        }
+        return $this->relaxed_params($params, $started);
     }
 
     /**
@@ -576,10 +605,64 @@ class candidate_engine extends engine {
             return false;
         }
         $q = trim((string)($params['q'] ?? ''));
-        if ($q === '' || $q === '*' || $this->is_numeric_query($q)) {
+        if (
+            $q === '' || $q === '*' || $this->is_numeric_query($q) || self::has_alphanumeric_token($q) ||
+            self::count_meaningful_tokens($q) < 2
+        ) {
             return false;
         }
         return preg_match('/\s+/u', $q) === 1;
+    }
+
+    /**
+     * Detect mixed letter-and-number tokens such as course and term codes.
+     *
+     * @param string $q Query text.
+     * @return bool
+     */
+    protected static function has_alphanumeric_token(string $q): bool {
+        $tokens = preg_split('/\s+/u', trim($q), -1, PREG_SPLIT_NO_EMPTY);
+        if (!$tokens) {
+            return false;
+        }
+        foreach ($tokens as $token) {
+            if (preg_match('/\p{L}/u', $token) === 1 && preg_match('/\p{N}/u', $token) === 1) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Return normalized non-stopword tokens used by relaxed matching and its coverage checks.
+     *
+     * @param string $q Query text.
+     * @return string[]
+     */
+    protected static function meaningful_query_tokens(string $q): array {
+        $words = preg_split('/\s+/u', \core_text::strtolower(trim($q)), -1, PREG_SPLIT_NO_EMPTY);
+        if (!$words) {
+            return [];
+        }
+        $stop = array_fill_keys(static::RELAXED_STOPWORDS, true);
+        $tokens = [];
+        foreach ($words as $word) {
+            $clean = trim($word, " \t\n\r\0\x0B.,?!:;\"'()");
+            if ($clean !== '' && !isset($stop[$clean])) {
+                $tokens[] = $clean;
+            }
+        }
+        return $tokens;
+    }
+
+    /**
+     * Remove common English stopwords before a relaxed query so Typesense coverage counts meaningful terms only.
+     *
+     * @param string $q Query text.
+     * @return string
+     */
+    protected static function strip_relaxed_stopwords(string $q): string {
+        return implode(' ', self::meaningful_query_tokens($q));
     }
 
     /**
@@ -589,19 +672,7 @@ class candidate_engine extends engine {
      * @return int
      */
     protected static function count_meaningful_tokens(string $q): int {
-        $words = preg_split('/\s+/u', \core_text::strtolower(trim($q)), -1, PREG_SPLIT_NO_EMPTY);
-        if (!$words) {
-            return 0;
-        }
-        $stop = array_fill_keys(static::RELAXED_STOPWORDS, true);
-        $count = 0;
-        foreach ($words as $word) {
-            $clean = trim($word, " \t\n\r\0\x0B.,?!:;\"'()");
-            if ($clean !== '' && !isset($stop[$clean])) {
-                $count++;
-            }
-        }
-        return $count > 0 ? $count : count($words);
+        return count(self::meaningful_query_tokens($q));
     }
 
     /**
@@ -615,7 +686,7 @@ class candidate_engine extends engine {
         if (!$words || count($words) <= 4) {
             return 1;
         }
-        return max(2, (int)ceil(self::count_meaningful_tokens($q) / 2));
+        return max(1, (int)ceil(self::count_meaningful_tokens($q) / 2));
     }
 
     /**
@@ -780,6 +851,9 @@ class candidate_engine extends engine {
         $rawq = (string)($filters->q ?? '');
         $normq = trim((string)preg_replace('/_+/', ' ', $rawq));
         $effectiveq = $normq !== '' ? $normq : $rawq;
+        if ($relaxed) {
+            $effectiveq = self::strip_relaxed_stopwords($effectiveq);
+        }
         $params = [
             'q' => $effectiveq,
             'query_by' => 'title',
@@ -819,7 +893,15 @@ class candidate_engine extends engine {
 
         $candidates = [];
         $courseids = [];
+        $mintokensmatched = $relaxed ? $this->relaxed_min_tokens_matched($rawq) : 0;
         foreach ($response['hits'] as $hit) {
+            if (
+                $mintokensmatched > 0 &&
+                (!isset($hit['text_match_info']['tokens_matched']) ||
+                    (int)$hit['text_match_info']['tokens_matched'] < $mintokensmatched)
+            ) {
+                continue;
+            }
             $data = $this->candidate_data($hit);
             if ($data === null || isset($seen[$data['id']])) {
                 continue;

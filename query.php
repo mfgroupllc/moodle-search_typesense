@@ -210,9 +210,11 @@ if ($data) {
     $deadline = candidate_engine::default_deadline();
     $canrelax = !$exactonly && $candidateengine->can_relax_query($data);
     $deferfallback = ($page === 0 && $scope !== 'all' && !$scopeonly && in_array('all', $validscopes, true));
+    $narrowcategory = $page === 0 && $cat && $cat->get_name() !== manager::SEARCH_AREA_CATEGORY_ALL;
+    $deferrelaxedfallback = $deferfallback || $narrowcategory;
     $results = $emptyareas ? (object)[
         'results' => [], 'actualpage' => 0, 'totalcount' => 0, 'hasmore' => false, 'limited' => false, 'relaxed' => false,
-    ] : $candidateengine->search_page($data, $page, $canrelax && !$deferfallback, $deadline, false);
+    ] : $candidateengine->search_page($data, $page, $canrelax && !$deferrelaxedfallback, $deadline, false);
     if (
         empty($results->results) && $page === 0 && $scope !== 'videotime' && empty($requestedareaids) &&
             $cat && $cat->get_name() !== manager::SEARCH_AREA_CATEGORY_ALL
@@ -227,7 +229,7 @@ if ($data) {
             $fallbackresults = $candidateengine->search_page(
                 $fallbackdata,
                 0,
-                $canrelax && !$deferfallback,
+                false,
                 $deadline,
                 false
             );
@@ -271,7 +273,7 @@ if ($data) {
     }
     if (
         empty($results->results) && !$results->hasmore && empty($results->limited) &&
-            $deferfallback && $canrelax && microtime(true) < $deadline
+            $deferrelaxedfallback && $canrelax && microtime(true) < $deadline
     ) {
         // No strict match anywhere: run relaxed-only fallback in the chosen scope first, then Search everything.
         if (!$emptyareas) {

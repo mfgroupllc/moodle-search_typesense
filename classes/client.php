@@ -393,7 +393,7 @@ class client {
      *
      * @param string $name Collection name.
      * @return bool
-     * @throws \moodle_exception On connection/authorization errors other than 404 or invalid responses.
+     * @throws \moodle_exception On connection or authorization errors other than 404.
      */
     public function collection_exists($name) {
         try {

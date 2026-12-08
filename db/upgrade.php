@@ -99,5 +99,12 @@ function xmldb_search_typesense_upgrade(int $oldversion): bool {
         upgrade_plugin_savepoint(true, 2026120800, 'search', 'typesense');
     }
 
+    if ($oldversion < 2026120801) {
+        if ((int)get_config('search_typesense', 'typotokensthreshold') === 10) {
+            set_config('typotokensthreshold', 1, 'search_typesense');
+        }
+        upgrade_plugin_savepoint(true, 2026120801, 'search', 'typesense');
+    }
+
     return true;
 }
