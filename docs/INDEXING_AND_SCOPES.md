@@ -48,20 +48,26 @@ When active course categories are configured, **Forum - posts** (`mod_forum-post
 
 ## 3. Rebuilding a Collection for Word Stemming
 
-Typesense applies `stem: true` at index time, so existing collections created before word stemming was enabled do not automatically stem previously indexed documents. The plugin alerts administrators on **Connection & Scopes**, **Server Health**, and **Fast Area Re-index** when stemming is enabled in settings but missing on the live schema.
+Typesense applies `stem: true` at index time, so existing collections created before word stemming was enabled do not automatically stem previously indexed documents. Per-area **Fast Area Re-index** keeps the existing collection schema; the plugin alerts administrators on **Connection & Scopes**, **Server Health**, and **Fast Area Re-index** when stemming is enabled in settings on Typesense 28+ but missing on the live schema.
 
-Use the included CLI tool to inspect your live collection and rebuild safely:
+Use the included CLI tool (run as the web server user) to inspect your live collection and rebuild safely:
 
 ```bash
-# 1. Dry-run (read-only): checks Typesense version, schema, synonym sets, and host free RAM
-sudo -u apache php search/engine/typesense/cli/rebuild_collection.php
+# 1. Dry-run (read-only): checks Typesense version, schema, synonym sets, indexing status,
+#    leftover rebuild collections, host free RAM (~1.5x RSS), and local temp disk space
+sudo -u <webserver-user> php search/engine/typesense/cli/rebuild_collection.php
 
-# 2. Execute rebuild and convert a physical collection to a collection alias
-sudo -u apache php search/engine/typesense/cli/rebuild_collection.php --execute --convert-to-alias
+# 2. Pause scheduled search indexing first, then rebuild and cut over atomically via alias
+#    (keeps the previous physical collection intact for instant rollback):
+sudo -u <webserver-user> php search/engine/typesense/cli/rebuild_collection.php --execute
 
-# Or, if your collection name is already an alias, swap atomically and drop the old physical collection:
-sudo -u apache php search/engine/typesense/cli/rebuild_collection.php --execute --drop-old
+# 3. Roll back immediately if needed, or remove the inactive old collection once verified:
+sudo -u <webserver-user> php search/engine/typesense/cli/rebuild_collection.php --rollback-to=<old_collection> --execute
+sudo -u <webserver-user> php search/engine/typesense/cli/rebuild_collection.php --delete-old=<old_collection> --execute
 ```
 
-- **Memory guard:** Holding two copies of a large collection in RAM simultaneously requires free host memory roughly equal to Typesense's current resident memory. If free RAM is insufficient, the script aborts before creating a second copy and recommends temporarily sizing up the Typesense host for a zero-downtime swap or passing `--empty` in a maintenance window followed by **Fast Area Re-index**.
+- **Atomic cutover & rollback:** When your configured collection is an alias, `--execute` swaps the alias atomically to the new timestamped collection. When your configured collection is a physical collection, `--execute` creates a new alias (for example `<base>_live`, configurable with `--alias-name=`) pointing to the new collection and switches `search_typesense/collection` atomically—never deleting the live collection before cutover.
+- **Indexing pause guard:** Because document writes during export/import would be missed, `--execute` refuses to copy while `\core\task\search_index_task` or background area re-indexing is active unless `--force` is passed.
+- **Empty rebuilds (`--empty`):** Creating an empty stemmed collection never auto-cuts over or switches live traffic; populate it first and cut over explicitly.
+- **Memory & disk guards:** Copying side-by-side requires host metrics access (`metrics.json:list`) and free host RAM of at least `1.5x` Typesense's current resident memory, plus sufficient local temp disk space. During copy, plaintext NDJSON (including document content, messages, and user identity fields) is temporarily written with `0600` permissions under Moodle's request temp directory (`make_request_directory()`) and deleted automatically in `finally`.
 - **Synonym sets:** The script copies attached `synonym_sets` and `curation_sets` onto the new collection and **never deletes synonym sets**, because deleting a synonym set referenced by a collection makes searches fail.

@@ -3,7 +3,7 @@
 A high-performance Moodle **global search** engine plugin that indexes your Moodle site into [Typesense](https://typesense.org) and serves sub-second, typo-tolerant, accent-insensitive search at multi-year institutional scale.
 
 - **Component:** `search_typesense`
-- **Current Release:** `v1.1.19` (`2026111901`)
+- **Current Release:** `v1.1.20` (`2026120800`)
 - **License:** GNU GPL v3 or later ([`LICENSE`](./LICENSE))
 - **Supported Moodle Versions:** Moodle 4.5 LTS and Moodle 5.x
 - **Supported Databases:** MySQL / MariaDB and PostgreSQL

@@ -9,20 +9,21 @@ All notable updates to the **Typesense Global Search Engine (`search_typesense`)
 Typo tolerance, word-form stemming (Typesense 28+), and zero-result multi-word fallback are now **on by default** for both new installations and existing sites (applied automatically during the plugin upgrade).
 
 **Upgrade & re-index note:**
-- **No re-index required** for typo tolerance, zero-result relaxed fallback, or the multi-word query speed improvements—they take effect immediately after upgrading.
-- **Re-index / rebuild required for word stemming on existing collections:** Snowball word stemming (`stem: true`, Typesense 28+) applies when documents are indexed. Existing installations should rebuild their collection using `php search/engine/typesense/cli/rebuild_collection.php` (or clear and re-index on **Fast Area Re-index**) so previously indexed documents match across word forms (`clarified` ↔ `clarifying`). An admin notice reminds you until rebuilt.
+- **No re-index required** for typo tolerance, zero-result relaxed fallback, or the multi-word and historical-scope query speed improvements—they take effect immediately after upgrading.
+- **Collection rebuild / full re-index required for word stemming on existing collections (Typesense 28+):** Snowball word stemming (`stem: true`) applies when documents are indexed. Per-area **Fast Area Re-index** keeps the existing collection schema, so existing installations should rebuild their collection using `php search/engine/typesense/cli/rebuild_collection.php --execute` (or delete the full index under **Site administration → Plugins → Search → Search areas** and re-index) so previously indexed documents match across word forms (`connect` ↔ `connected` ↔ `connecting`). An admin notice reminds you until rebuilt (skipped on Typesense servers older than 28).
 
 ### Added
 - **Typo Tolerance, Word Stemming & Zero-Result Relaxed Fallback (`classes/engine.php`, `classes/candidate_engine.php`, `query.php`, `settings.php`, `db/upgrade.php`):**
-  - Enabled Snowball word stemming (`stem: true`) on indexed text fields (`title`, `content`, `description1`, `description2`) on Typesense 28+ so related word forms match automatically (`clarified` ↔ `clarifying`), while automatically retrying collection creation without `stem` on older Typesense servers.
-  - Added configurable typo tolerance settings under **Connection & Scopes → Typo tolerance & word matching** (all on by default for new installs and upgrades): **Enable word stemming**, **Maximum typos per word** (`2`), **Minimum word length for 1 typo** (`4`), **Minimum word length for 2 typos** (`7`), **Typo matching threshold** (`10`), **Relax multi-word queries when no exact match is found** (`1`), and **Word-dropping order on fallback** (`both_sides:3`).
-  - Kept strict all-words matching (`drop_tokens_threshold = 0`) on the first pass so adding words narrows results, with an automatic relaxed fallback pass only when the strict pass returns zero results. Numeric ID lookups remain strictly exact.
-- **Safe Schema Rebuild CLI & Live Stemming Status (`cli/rebuild_collection.php`, `classes/client.php`, `classes/server_health.php`, `health.php`, `reindex_areas.php`):**
-  - Added `cli/rebuild_collection.php` (dry-run by default) with a host free-RAM safety check, NDJSON streaming export/import, synonym-set preservation, and atomic alias swap.
+  - Enabled Snowball word stemming (`stem: true`) on indexed text fields (`title`, `content`, `description1`, `description2`) on Typesense 28+ so related word forms match automatically (`connect` ↔ `connected` ↔ `connecting`), while automatically retrying collection creation without `stem` on older Typesense servers.
+  - Added configurable typo tolerance settings under **Connection & Scopes → Typo tolerance & word matching** (all on by default for new installs and upgrades): **Enable word stemming**, **Maximum typos per word** (`2`), **Minimum word length for 1 typo** (`4`), **Minimum word length for 2 typos** (`7`), **Typo matching threshold** (`1` strict / `100` relaxed), **Relax multi-word queries when no exact match is found** (`1`), and **Word-dropping order on fallback** (`both_sides:3`).
+  - Kept strict all-words matching (`drop_tokens_threshold = 0`, `typo_tokens_threshold = 1`) and exact numerical/alphanumeric token matching on the first pass, with a shared-budget relaxed-only fallback pass and a **Search exact words only** link. Numeric ID lookups remain strictly exact.
+- **Safe Schema Rebuild CLI & Live Stemming Status (`cli/rebuild_collection.php`, `classes/rebuild_helper.php`, `classes/client.php`, `classes/server_health.php`, `health.php`, `reindex_areas.php`):**
+  - Added `cli/rebuild_collection.php` (dry-run by default) with active-indexing, 1.5x host free-RAM, and disk guards, `0600` temp export cleanup, synonym-set preservation, and atomic alias cutover with rollback (`--rollback-to`) and separate cleanup (`--delete-old`).
   - Added live schema stemming status and rebuild notices on **Server Health**, **Fast Area Re-index**, and **Connection & Scopes**.
 
 ### Fixed
 - **Multi-Word Query Latency (`classes/candidate_engine.php`):** Removed `max_candidates = 200` from multi-word queries and added `search_cutoff_ms` caps (`2500` ms strict, `2000` ms fallback), preventing trailing-token prefix expansion slowdowns on long queries.
+- **Historical Scope Speed (`\search_typesense\access_manager::courseid_filter()`):** Excluded the site course in its own condition (`courseid:!=1`) when sending excluded course lists so **Historical / other courses** searches stay fast.
 
 ---
 

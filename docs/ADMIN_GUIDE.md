@@ -31,13 +31,15 @@ A shared tab bar at the top of every page lets administrators switch between:
 
 | Setting | Default | Description |
 | :--- | :--- | :--- |
-| **Enable word stemming** | Enabled | Adds `stem: true` (Snowball word stemming, Typesense 28+) to `title`, `content`, `description1`, and `description2` so related word forms match (`clarified` ↔ `clarifying`, `submitted` ↔ `submitting`). Existing collections require a rebuild or re-index for stemming to take effect; see [Indexing & Active Course Scopes](./INDEXING_AND_SCOPES.md). |
-| **Maximum typos per word** | `2` | Maximum character edits allowed per word. Numeric lookups (such as ID numbers) always stay exact. |
+| **Enable word stemming** | Enabled | Adds `stem: true` (Snowball word stemming, Typesense 28+) to `title`, `content`, `description1`, and `description2` so related word forms match (`connect` ↔ `connected` ↔ `connecting`, `submitted` ↔ `submitting`). Existing collections require rebuilding via `cli/rebuild_collection.php` or deleting the full index under **Site administration → Plugins → Search → Search areas** and re-indexing; per-area **Fast Area Re-index** keeps the old schema. See [Indexing & Active Course Scopes](./INDEXING_AND_SCOPES.md). |
+| **Maximum typos per word** | `2` | Maximum character edits allowed per word. Numeric lookups (such as ID numbers) and alphanumeric/numeric tokens (such as course codes and term numbers) always stay exact. |
 | **Minimum word length for 1 typo** | `4` | Minimum word length before Typesense allows 1 character typo. |
 | **Minimum word length for 2 typos** | `7` | Minimum word length before Typesense allows 2 character typos. |
-| **Typo matching threshold** | `10` | Minimum exact matches required before Typesense stops looking for typo variants, preventing a single accidental exact match from hiding typo-corrected results. |
-| **Relax multi-word queries when no exact match is found** | Enabled | Keeps strict all-words matching on the initial search so adding words narrows results; automatically retries with word dropping and wider typo matching only if strict search returns zero results. Numeric lookups stay exact. |
-| **Word-dropping order on fallback** | `Both ends` (`both_sides:3`) | Order in which unmatched words are dropped during the relaxed fallback pass. |
+| **Typo matching threshold** | `1` | Minimum exact matches required on the strict pass before Typesense stops looking for typo variants (default `1` keeps strict searches precise; the zero-result relaxed fallback automatically widens this to `100`). |
+| **Relax multi-word queries when no exact match is found** | Enabled | Keeps strict all-words matching on the initial search so adding words narrows results; automatically retries with word dropping and wider typo matching only on multi-word relevance searches when strict search returns zero results, showing a **Search exact words only** link. Long questions (5+ words) require matching at least half of non-stopword terms. |
+| **Word-dropping order on fallback** | `Both ends` (`both_sides:3`) | Order in which unmatched words are dropped during the relaxed fallback pass. `Both ends` applies to queries of up to 3 words; longer queries fall back to right-to-left. |
+
+> **Stemming Notes:** Snowball stemming reduces English words to common roots, which can occasionally merge unrelated words sharing a stem (for example, `organization` → `organ`, `university`/`universe` → `univers`). `title` is stemmed (including user display names), while `useridentity` (ID numbers, emails, departments) is never stemmed.
 
 ### Active vs. Historical Course Scopes
 
