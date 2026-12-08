@@ -291,6 +291,30 @@ if ($missingcontexts > 0) {
     );
 }
 
+// Warn if stemming is enabled in settings but the live collection schema was indexed without it.
+if ($tsengine->is_installed() && $tsengine->is_stemming_enabled()) {
+    try {
+        $colstatus = $tsengine->create_client()->get_collection_status($tsengine->get_configured_collection_name());
+        if (($colstatus['status'] ?? '') === 'ok') {
+            $hasstem = engine::schema_has_stemming($colstatus['data'] ?? []);
+            if (!$hasstem) {
+                $noticeargs = (object)[
+                    'reindexurl' => $pageurl->out(false),
+                    'healthurl' => (new moodle_url('/search/engine/typesense/health.php'))->out(false),
+                ];
+                echo $OUTPUT->notification(
+                    get_string('stemming_reindex_notice', 'search_typesense', $noticeargs),
+                    'notifywarning'
+                );
+            } else if (get_config('search_typesense', 'stemming_reindex_needed')) {
+                unset_config('stemming_reindex_needed', 'search_typesense');
+            }
+        }
+    } catch (\Throwable $e) {
+        debugging('Typesense stemming status check skipped: ' . $e->getMessage(), DEBUG_DEVELOPER);
+    }
+}
+
 // Top action toolbar: Run All in Background + Queue All + Repair Context Paths + Core Search Areas.
 echo html_writer::start_div('d-flex flex-wrap align-items-center mb-3');
 

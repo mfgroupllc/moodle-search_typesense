@@ -64,6 +64,7 @@ class server_health {
                     'num_documents' => 0,
                     'fields_count' => 0,
                     'created_at' => 0,
+                    'stem_enabled' => false,
                     'error' => '',
                 ],
                 'metrics' => ['status' => 'unreachable', 'error' => ''],
@@ -135,6 +136,7 @@ class server_health {
             'fields_count' => count($fields),
             'created_at' => isset($data['created_at']) && is_numeric($data['created_at'])
                 ? (int)$data['created_at'] : 0,
+            'stem_enabled' => engine::schema_has_stemming($data),
             'error' => (string)($raw['error'] ?? ''),
         ];
     }

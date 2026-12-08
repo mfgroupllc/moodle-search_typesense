@@ -60,5 +60,24 @@ function xmldb_search_typesense_upgrade(int $oldversion): bool {
         upgrade_plugin_savepoint(true, 2026110802, 'search', 'typesense');
     }
 
+    if ($oldversion < 2026120800) {
+        $defaults = [
+            'stemming' => 1,
+            'numtypos' => 2,
+            'minlen1typo' => 4,
+            'minlen2typo' => 7,
+            'typotokensthreshold' => 10,
+            'relaxedfallback' => 1,
+            'droptokensmode' => 'both_sides:3',
+        ];
+        foreach ($defaults as $name => $default) {
+            if (get_config('search_typesense', $name) === false) {
+                set_config($name, $default, 'search_typesense');
+            }
+        }
+        set_config('stemming_reindex_needed', 1, 'search_typesense');
+        upgrade_plugin_savepoint(true, 2026120800, 'search', 'typesense');
+    }
+
     return true;
 }

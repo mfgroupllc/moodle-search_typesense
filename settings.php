@@ -104,6 +104,87 @@ if ($ADMIN->fulltree) {
         PARAM_ALPHANUMEXT
     ));
 
+    // 1b. Typo Tolerance & Word Matching.
+    $matchingdesc = get_string('settings_matching_heading_desc', 'search_typesense');
+    $stemmingon = get_config('search_typesense', 'stemming');
+    if (
+        !during_initial_install() &&
+        ($stemmingon === false || (bool)$stemmingon) &&
+        !empty(get_config('search_typesense', 'stemming_reindex_needed'))
+    ) {
+        $noticeargs = (object)[
+            'reindexurl' => (new moodle_url('/search/engine/typesense/reindex_areas.php'))->out(false),
+            'healthurl' => (new moodle_url('/search/engine/typesense/health.php'))->out(false),
+        ];
+        $matchingdesc .= html_writer::div(
+            get_string('stemming_reindex_notice', 'search_typesense', $noticeargs),
+            'alert alert-warning mt-2 mb-0'
+        );
+    }
+    $settings->add(new admin_setting_heading(
+        'search_typesense/heading_matching',
+        new lang_string('settings_matching_heading', 'search_typesense'),
+        $matchingdesc
+    ));
+
+    $settings->add(new admin_setting_configcheckbox(
+        'search_typesense/stemming',
+        new lang_string('stemming', 'search_typesense'),
+        new lang_string('stemming_desc', 'search_typesense'),
+        1
+    ));
+
+    $settings->add(new admin_setting_configselect(
+        'search_typesense/numtypos',
+        new lang_string('numtypos', 'search_typesense'),
+        new lang_string('numtypos_desc', 'search_typesense'),
+        '2',
+        ['0' => '0', '1' => '1', '2' => '2']
+    ));
+
+    $settings->add(new admin_setting_configselect(
+        'search_typesense/minlen1typo',
+        new lang_string('minlen1typo', 'search_typesense'),
+        new lang_string('minlen1typo_desc', 'search_typesense'),
+        '4',
+        ['3' => '3', '4' => '4', '5' => '5', '6' => '6']
+    ));
+
+    $settings->add(new admin_setting_configselect(
+        'search_typesense/minlen2typo',
+        new lang_string('minlen2typo', 'search_typesense'),
+        new lang_string('minlen2typo_desc', 'search_typesense'),
+        '7',
+        ['6' => '6', '7' => '7', '8' => '8', '9' => '9']
+    ));
+
+    $settings->add(new admin_setting_configselect(
+        'search_typesense/typotokensthreshold',
+        new lang_string('typotokensthreshold', 'search_typesense'),
+        new lang_string('typotokensthreshold_desc', 'search_typesense'),
+        '10',
+        ['1' => '1', '5' => '5', '10' => '10', '25' => '25', '100' => '100']
+    ));
+
+    $settings->add(new admin_setting_configcheckbox(
+        'search_typesense/relaxedfallback',
+        new lang_string('relaxedfallback', 'search_typesense'),
+        new lang_string('relaxedfallback_desc', 'search_typesense'),
+        1
+    ));
+
+    $settings->add(new admin_setting_configselect(
+        'search_typesense/droptokensmode',
+        new lang_string('droptokensmode', 'search_typesense'),
+        new lang_string('droptokensmode_desc', 'search_typesense'),
+        'both_sides:3',
+        [
+            'both_sides:3' => new lang_string('droptokensmode_both', 'search_typesense'),
+            'right_to_left' => new lang_string('droptokensmode_right', 'search_typesense'),
+            'left_to_right' => new lang_string('droptokensmode_left', 'search_typesense'),
+        ]
+    ));
+
     // 2. Search Performance, Course Scopes & Fast Re-index Launcher.
     $reindexurl = new moodle_url('/search/engine/typesense/reindex_areas.php');
     $inferurl = new moodle_url('/search/engine/typesense/infer_categories.php');

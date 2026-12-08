@@ -397,16 +397,109 @@ class client {
      * @param string $name
      * @param array $fields Field definitions.
      * @param string $defaultsortingfield
+     * @param array $extra Optional extra top-level collection properties (e.g. synonym_sets).
      * @return mixed
      */
-    public function create_collection($name, array $fields, $defaultsortingfield = 'modified') {
-        $body = [
+    public function create_collection($name, array $fields, $defaultsortingfield = 'modified', array $extra = []) {
+        $body = array_merge([
             'name' => $name,
             'fields' => $fields,
             'default_sorting_field' => $defaultsortingfield,
             'token_separators' => ['_', '-', '/', '.'],
-        ];
+        ], $extra);
         return json_decode($this->request('post', '/collections', $body), true);
+    }
+
+    /**
+     * Retrieve a collection alias definition, or null when no alias with that name exists.
+     *
+     * @param string $name Alias name.
+     * @return array|null
+     * @throws \moodle_exception On connection or authorization errors other than 404.
+     */
+    public function get_alias(string $name): ?array {
+        $raw = $this->request_raw('get', '/aliases/' . rawurlencode($name));
+        if ($raw['http_code'] === 404) {
+            return null;
+        }
+        if ($raw['http_code'] >= 400 || $raw['http_code'] === 0) {
+            $err = $raw['error'] !== '' ? $raw['error'] : $this->extract_error_message($raw['body']);
+            throw new \moodle_exception(
+                'typesense:servererror',
+                'search_typesense',
+                '',
+                $err,
+                'HTTP ' . $raw['http_code']
+            );
+        }
+        $decoded = json_decode($raw['body'], true);
+        return is_array($decoded) ? $decoded : null;
+    }
+
+    /**
+     * Create or atomically update a Typesense collection alias.
+     *
+     * @param string $name Alias name.
+     * @param string $collectionname Target physical collection name.
+     * @return array
+     */
+    public function upsert_alias(string $name, string $collectionname): array {
+        $body = ['collection_name' => $collectionname];
+        $response = $this->request('put', '/aliases/' . rawurlencode($name), $body);
+        $decoded = json_decode($response, true);
+        return is_array($decoded) ? $decoded : [];
+    }
+
+    /**
+     * Stream all documents from a collection to a local NDJSON file without buffering in memory.
+     *
+     * @param string $collection Source collection name.
+     * @param string $filepath Destination file path.
+     * @return int Number of document lines written.
+     * @throws \moodle_exception On file open or HTTP failure.
+     */
+    public function export_documents_to_file(string $collection, string $filepath): int {
+        $fp = fopen($filepath, 'wb');
+        if ($fp === false) {
+            throw new \moodle_exception('typesense:servererror', 'search_typesense', '', 'Unable to open export file');
+        }
+        $streamcurl = new \curl(['ignoresecurity' => true]);
+        $streamcurl->setHeader('X-TYPESENSE-API-KEY: ' . $this->apikey);
+        $opts = [
+            'CURLOPT_CONNECTTIMEOUT' => 5,
+            'CURLOPT_TIMEOUT' => 0,
+            'CURLOPT_FILE' => $fp,
+        ];
+        if ($this->protocol === 'https' && !$this->verifytls) {
+            $opts['CURLOPT_SSL_VERIFYPEER'] = false;
+            $opts['CURLOPT_SSL_VERIFYHOST'] = 0;
+        }
+        $streamcurl->setopt($opts);
+        $url = $this->base_url() . '/collections/' . rawurlencode($collection) . '/documents/export';
+        $streamcurl->get($url);
+        $info = $streamcurl->get_info();
+        $httpcode = isset($info['http_code']) ? (int)$info['http_code'] : 0;
+        $curlerr = (string)($streamcurl->error ?? '');
+        fclose($fp);
+
+        if ($httpcode >= 400 || $httpcode === 0) {
+            $preview = @file_get_contents($filepath, false, null, 0, 1024);
+            @unlink($filepath);
+            $msg = $curlerr !== '' ? $curlerr : $this->extract_error_message((string)$preview);
+            throw new \moodle_exception('typesense:servererror', 'search_typesense', '', $msg, 'HTTP ' . $httpcode);
+        }
+
+        $count = 0;
+        $read = fopen($filepath, 'rb');
+        if ($read !== false) {
+            while (($line = fgets($read)) !== false) {
+                if (trim($line) !== '') {
+                    $count++;
+                }
+            }
+            fclose($read);
+        }
+        return $count;
     }
 
     /**

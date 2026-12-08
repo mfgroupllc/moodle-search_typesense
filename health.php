@@ -153,6 +153,20 @@ if (!empty($snapshot['unreachable'])) {
         'error'
     );
 }
+if ($collection['status'] === 'ok') {
+    if ($engine->is_stemming_enabled() && empty($collection['stem_enabled'])) {
+        if (get_config('search_typesense', 'stemming_reindex_needed') === false) {
+            set_config('stemming_reindex_needed', 1, 'search_typesense');
+        }
+        $noticeargs = (object)[
+            'reindexurl' => (new moodle_url('/search/engine/typesense/reindex_areas.php'))->out(false),
+            'healthurl' => $refreshurl->out(false),
+        ];
+        echo $OUTPUT->notification(get_string('stemming_reindex_notice', 'search_typesense', $noticeargs), 'warning');
+    } else if (!empty($collection['stem_enabled']) && get_config('search_typesense', 'stemming_reindex_needed')) {
+        unset_config('stemming_reindex_needed', 'search_typesense');
+    }
+}
 
 // Card 1: Node Health.
 if (!empty($snapshot['unreachable'])) {
@@ -216,6 +230,10 @@ if ($collection['status'] === 'ok') {
             userdate((int)$collection['created_at'])
         );
     }
+    $colmeta .= '<br>' . get_string(
+        !empty($collection['stem_enabled']) ? 'health_collection_stemming_on' : 'health_collection_stemming_off',
+        'search_typesense'
+    );
 } else if ($collection['status'] === 'notfound') {
     $colvalue = s($collection['name']);
     $colmeta = get_string('health_collection_missing', 'search_typesense', s($collection['name']));
