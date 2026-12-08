@@ -26,6 +26,7 @@ A high-performance Moodle **global search** engine plugin that indexes your Mood
 ## Key Features
 
 - **100% Moodle Permission Enforcement Without Timeouts:** Verifies Moodle course enrollments, activity visibility, separate groups, and role capabilities on search results while avoiding slow context pre-calculation timeouts on large multi-year sites.
+- **Typo Tolerance, Word Stemming & Zero-Result Fallback:** Configurable typo matching (`num_typos`, `typo_tokens_threshold`, word length thresholds), Snowball word stemming (`stem: true` on Typesense 28+), and strict-first multi-word matching with automatic relaxed fallback when a strict search returns zero results—while keeping numeric ID lookups strictly exact.
 - **Course, Template & Student ID (`idnumber`) Top-Surfacing:** Automatically surfaces matching courses, course templates (`PA105-O`, `_points`, `PB101`), and—for authorized staff—student ID numbers (`9999` → `9999999998`) and user profiles at the top of search results.
 - **Active vs. Historical Course Scopes:** Includes a one-click **Active Course Categories** detection tool that analyzes course start/end dates, recent course edits, enrollment velocity, and cohort folder names (`2605`, `2607`, `FA26`) so users search current terms by default while historical archives stay one click away.
 - **Fast Area Re-index & Active-Course Forum Scoping:** Dedicated **Fast Area Re-index (NDJSON)** administration page with background task queueing, live AJAX progress updates, and automatic restriction of forum post indexing to active courses.

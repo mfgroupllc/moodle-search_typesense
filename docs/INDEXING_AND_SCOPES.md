@@ -43,3 +43,25 @@ Even inside an active category (such as a shared *Orientation* folder), individu
 
 ### Active-Course Forum Post Indexing
 When active course categories are configured, **Forum - posts** (`mod_forum-post`) automatically indexes discussions from active courses rather than indexing years of historical discussion archives. This keeps forum search fast and reduces Typesense server memory usage by up to 95% on multi-year institutions.
+
+---
+
+## 3. Rebuilding a Collection for Word Stemming
+
+Typesense applies `stem: true` at index time, so existing collections created before word stemming was enabled do not automatically stem previously indexed documents. The plugin alerts administrators on **Connection & Scopes**, **Server Health**, and **Fast Area Re-index** when stemming is enabled in settings but missing on the live schema.
+
+Use the included CLI tool to inspect your live collection and rebuild safely:
+
+```bash
+# 1. Dry-run (read-only): checks Typesense version, schema, synonym sets, and host free RAM
+sudo -u apache php search/engine/typesense/cli/rebuild_collection.php
+
+# 2. Execute rebuild and convert a physical collection to a collection alias
+sudo -u apache php search/engine/typesense/cli/rebuild_collection.php --execute --convert-to-alias
+
+# Or, if your collection name is already an alias, swap atomically and drop the old physical collection:
+sudo -u apache php search/engine/typesense/cli/rebuild_collection.php --execute --drop-old
+```
+
+- **Memory guard:** Holding two copies of a large collection in RAM simultaneously requires free host memory roughly equal to Typesense's current resident memory. If free RAM is insufficient, the script aborts before creating a second copy and recommends temporarily sizing up the Typesense host for a zero-downtime swap or passing `--empty` in a maintenance window followed by **Fast Area Re-index**.
+- **Synonym sets:** The script copies attached `synonym_sets` and `curation_sets` onto the new collection and **never deletes synonym sets**, because deleting a synonym set referenced by a collection makes searches fail.

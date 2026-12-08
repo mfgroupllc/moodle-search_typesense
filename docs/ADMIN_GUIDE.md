@@ -27,6 +27,18 @@ A shared tab bar at the top of every page lets administrators switch between:
 | **Verify SSL certificate** | Unchecked | Enable when using a public CA certificate (such as Typesense Cloud). Leave unchecked when connecting over a private VPC subnet to a self-signed certificate. |
 | **Request timeout (seconds)** | `30` | Maximum timeout for bulk indexing and search operations. Connection establishment always uses a fast 2-second timeout so Moodle pages never hang if the search server is offline. |
 
+### Typo Tolerance & Word Matching
+
+| Setting | Default | Description |
+| :--- | :--- | :--- |
+| **Enable word stemming** | Enabled | Adds `stem: true` (Snowball word stemming, Typesense 28+) to `title`, `content`, `description1`, and `description2` so related word forms match (`clarified` ↔ `clarifying`, `submitted` ↔ `submitting`). Existing collections require a rebuild or re-index for stemming to take effect; see [Indexing & Active Course Scopes](./INDEXING_AND_SCOPES.md). |
+| **Maximum typos per word** | `2` | Maximum character edits allowed per word. Numeric lookups (such as ID numbers) always stay exact. |
+| **Minimum word length for 1 typo** | `4` | Minimum word length before Typesense allows 1 character typo. |
+| **Minimum word length for 2 typos** | `7` | Minimum word length before Typesense allows 2 character typos. |
+| **Typo matching threshold** | `10` | Minimum exact matches required before Typesense stops looking for typo variants, preventing a single accidental exact match from hiding typo-corrected results. |
+| **Relax multi-word queries when no exact match is found** | Enabled | Keeps strict all-words matching on the initial search so adding words narrows results; automatically retries with word dropping and wider typo matching only if strict search returns zero results. Numeric lookups stay exact. |
+| **Word-dropping order on fallback** | `Both ends` (`both_sides:3`) | Order in which unmatched words are dropped during the relaxed fallback pass. |
+
 ### Active vs. Historical Course Scopes
 
 | Setting | Default | Description |

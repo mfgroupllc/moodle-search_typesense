@@ -6,7 +6,17 @@ All notable updates to the **Typesense Global Search Engine (`search_typesense`)
 
 ## [Unreleased]
 
+### Added
+- **Typo Tolerance, Word Stemming & Zero-Result Relaxed Fallback (`classes/engine.php`, `classes/candidate_engine.php`, `query.php`, `settings.php`, `db/upgrade.php`):**
+  - Enabled Snowball word stemming (`stem: true`) on indexed text fields (`title`, `content`, `description1`, `description2`) on Typesense 28+ so related word forms match automatically (for example, `clarified` ↔ `clarifying` or `submitted` ↔ `submitting`), while automatically retrying collection creation without `stem` on older Typesense servers.
+  - Added configurable typo tolerance settings under **Connection & Scopes → Typo tolerance & word matching** (all enabled with sensible defaults on new installs and upgrades): **Enable word stemming** (`1`), **Maximum typos per word** (`2`), **Minimum word length for 1 typo** (`4`), **Minimum word length for 2 typos** (`7`), **Typo matching threshold** (`10`), **Relax multi-word queries when no exact match is found** (`1`), and **Word-dropping order on fallback** (`both_sides:3`).
+  - Preserved strict all-words matching (`drop_tokens_threshold = 0`) on the first pass so adding words narrows results, and added a zero-result relaxed fallback pass (`drop_tokens_threshold = 1`, `drop_tokens_mode`, `typo_tokens_threshold = 100`) that runs only when strict matching finds nothing (showing an informational notice on the search page). Numeric ID lookups stay strictly exact (`num_typos = 0`, no fallback).
+- **Safe Schema Rebuild CLI & Live Stemming Status (`cli/rebuild_collection.php`, `classes/client.php`, `classes/server_health.php`, `health.php`, `reindex_areas.php`):**
+  - Added `cli/rebuild_collection.php` (dry-run by default; `--execute` to run) with a host free-RAM safety check, NDJSON streaming export/import, synonym-set and curation-set preservation, and atomic alias swap (`--convert-to-alias`, `--drop-old`) without touching attached synonym sets.
+  - Added live schema stemming detection to **Server Health**, **Fast Area Re-index**, and **Connection & Scopes** with an upgrade warning notice when stemming is enabled in settings but the existing collection has not yet been rebuilt.
+
 ### Fixed
+- **Multi-Word Query Latency (`classes/candidate_engine.php`):** Stopped sending `max_candidates = 200` on multi-word queries (keeping `max_candidates = 16` for single non-numeric words and `200` for numeric ID prefixes) and added `search_cutoff_ms` caps (`2500` ms strict, `2000` ms fallback), eliminating trailing-token prefix expansion bottlenecks on long natural-language queries.
 - **Historical Scope Speed (`\search_typesense\access_manager::courseid_filter()`):** When the courses left out of a search include the site course (which holds every user profile and message), it is now excluded in a condition of its own (`courseid:!=[...] && courseid:!=1`). Inside the list it made each Typesense request about 1.4 seconds instead of 0.3 seconds on a production site, so **Historical / other courses** searches still took 4–10 seconds after 1.1.19. Matches are unchanged.
 
 ---

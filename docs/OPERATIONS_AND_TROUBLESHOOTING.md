@@ -49,6 +49,13 @@ Typesense keeps its search indexes in physical RAM to deliver sub-second searche
 ### Why does a searcharea show `0` documents or `Never` in Fast Area Re-index?
 Either that search area has not been indexed yet, or your Moodle site has no content in that specific activity module (for example, if your courses do not use *Glossary* or *Wiki* activities). Click **Run in Background** next to the area; once complete, **Last Run** will display the current timestamp.
 
+### Why does a misspelled word or multi-word search return nothing?
+Several factors affect near-miss queries:
+1. **Word-form differences (stemming):** Typo tolerance allows up to 2 character edits (`num_typos = 2`), which cannot bridge 3-letter suffix changes such as `clarified` → `clarifying`. Enabling **Enable word stemming** (requires Typesense 28+ and rebuilding existing collections via `cli/rebuild_collection.php`) stems words to their common root at index and query time.
+2. **All-words strictness on multi-word queries:** By default, the first search pass requires every word to match (`drop_tokens_threshold = 0`) so adding words narrows results. If one modifier word is missing or misspelled beyond the edit threshold, the strict pass returns zero results; **Relax multi-word queries when no exact match is found** (enabled by default) then retries with word dropping (`both_sides:3`) and wider typo matching (`typo_tokens_threshold = 100`).
+3. **Single exact-match cutoff:** Typesense stops looking for typo variants once `typo_tokens_threshold` exact matches are found (10 by default, or 100 in the relaxed fallback), so one exact match in an unrelated or inaccessible course no longer blocks typo-corrected results.
+4. **Short words:** Words shorter than **Minimum word length for 1 typo** (4 characters by default) require an exact prefix match unless dropped on the relaxed fallback pass. Numeric lookups (such as student ID numbers) always stay strictly exact.
+
 ### Why didn't a student ID number appear when searching?
 Check the following:
 1. Ensure your Moodle account has staff permissions to view user identity fields (`moodle/site:viewuseridentity` or `moodle/user:viewalldetails`). By default, students are restricted from searching user profiles.

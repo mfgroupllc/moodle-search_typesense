@@ -4,6 +4,22 @@ All notable updates to the **Typesense Global Search Engine (`search_typesense`)
 
 ---
 
+## [Unreleased]
+
+### Added
+- **Typo Tolerance, Word Stemming & Zero-Result Relaxed Fallback (`classes/engine.php`, `classes/candidate_engine.php`, `query.php`, `settings.php`, `db/upgrade.php`):**
+  - Enabled Snowball word stemming (`stem: true`) on indexed text fields (`title`, `content`, `description1`, `description2`) on Typesense 28+ so related word forms match automatically (`clarified` ↔ `clarifying`), while automatically retrying collection creation without `stem` on older Typesense servers.
+  - Added configurable typo tolerance settings under **Connection & Scopes → Typo tolerance & word matching** (all on by default for new installs and upgrades): **Enable word stemming**, **Maximum typos per word** (`2`), **Minimum word length for 1 typo** (`4`), **Minimum word length for 2 typos** (`7`), **Typo matching threshold** (`10`), **Relax multi-word queries when no exact match is found** (`1`), and **Word-dropping order on fallback** (`both_sides:3`).
+  - Kept strict all-words matching (`drop_tokens_threshold = 0`) on the first pass so adding words narrows results, with an automatic relaxed fallback pass only when the strict pass returns zero results. Numeric ID lookups remain strictly exact.
+- **Safe Schema Rebuild CLI & Live Stemming Status (`cli/rebuild_collection.php`, `classes/client.php`, `classes/server_health.php`, `health.php`, `reindex_areas.php`):**
+  - Added `cli/rebuild_collection.php` (dry-run by default) with a host free-RAM safety check, NDJSON streaming export/import, synonym-set preservation, and atomic alias swap.
+  - Added live schema stemming status and rebuild notices on **Server Health**, **Fast Area Re-index**, and **Connection & Scopes**.
+
+### Fixed
+- **Multi-Word Query Latency (`classes/candidate_engine.php`):** Removed `max_candidates = 200` from multi-word queries and added `search_cutoff_ms` caps (`2500` ms strict, `2000` ms fallback), preventing trailing-token prefix expansion slowdowns on long queries.
+
+---
+
 ## [1.1.19] - 2026-11-19
 
 ### Fixed
