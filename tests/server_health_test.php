@@ -183,6 +183,22 @@ final class server_health_test extends \advanced_testcase {
         $this->assertSame('ok', $snapshot['collection']['status']);
         $this->assertSame(1420, $snapshot['collection']['num_documents']);
         $this->assertSame(2, $snapshot['collection']['fields_count']);
+        $this->assertFalse($snapshot['collection']['stem_enabled']);
+
+        $stemmed = server_health::normalize_collection([
+            'status' => 'ok',
+            'data' => [
+                'name' => 'moodle_docs',
+                'num_documents' => 10,
+                'fields' => [
+                    ['name' => 'title', 'type' => 'string', 'stem' => true],
+                    ['name' => 'content', 'type' => 'string', 'stem' => true],
+                    ['name' => 'description1', 'type' => 'string', 'stem' => true],
+                    ['name' => 'description2', 'type' => 'string', 'stem' => true],
+                ],
+            ],
+        ], 'moodle_docs');
+        $this->assertTrue($stemmed['stem_enabled']);
 
         $this->assertSame('ok', $snapshot['metrics']['status']);
         $this->assertSame(18.4, $snapshot['metrics']['cpu_pct']);
