@@ -4,7 +4,13 @@ All notable updates to the **Typesense Global Search Engine (`search_typesense`)
 
 ---
 
-## [Unreleased]
+## [1.1.20] - 2026-12-08
+
+Typo tolerance, word-form stemming (Typesense 28+), and zero-result multi-word fallback are now **on by default** for both new installations and existing sites (applied automatically during the plugin upgrade).
+
+**Upgrade & re-index note:**
+- **No re-index required** for typo tolerance, zero-result relaxed fallback, or the multi-word query speed improvements—they take effect immediately after upgrading.
+- **Re-index / rebuild required for word stemming on existing collections:** Snowball word stemming (`stem: true`, Typesense 28+) applies when documents are indexed. Existing installations should rebuild their collection using `php search/engine/typesense/cli/rebuild_collection.php` (or clear and re-index on **Fast Area Re-index**) so previously indexed documents match across word forms (`clarified` ↔ `clarifying`). An admin notice reminds you until rebuilt.
 
 ### Added
 - **Typo Tolerance, Word Stemming & Zero-Result Relaxed Fallback (`classes/engine.php`, `classes/candidate_engine.php`, `query.php`, `settings.php`, `db/upgrade.php`):**

@@ -28,4 +28,4 @@ $plugin->version   = 2026120800;        // Plugin version (YYYYMMDDxx).
 $plugin->requires  = 2024100700;        // Moodle 4.5+.
 $plugin->component = 'search_typesense';
 $plugin->maturity  = MATURITY_STABLE;
-$plugin->release   = '1.1.20-dev';
+$plugin->release   = '1.1.20';
