@@ -60,6 +60,13 @@ class engine extends \core_search\engine {
     protected array $preindexedstats = [];
 
     /**
+     * Request-lifetime cache of verified collection names.
+     *
+     * @var array<string, bool>
+     */
+    protected static array $verifiedcollections = [];
+
+    /**
      * Read a configuration setting, respecting alternate engine configuration when active.
      *
      * @param string $name Setting name.
@@ -214,7 +221,7 @@ class engine extends \core_search\engine {
     protected function get_typo_tokens_threshold(): int {
         $val = $this->get_engine_config('typotokensthreshold');
         if ($val === false || $val === null || $val === '') {
-            return 10;
+            return 1;
         }
         return max(0, min(1000, (int)$val));
     }
@@ -248,6 +255,20 @@ class engine extends \core_search\engine {
      */
     protected function is_numeric_query(string $q): bool {
         return preg_match('/^[0-9]+$/', trim($q)) === 1;
+    }
+
+    /**
+     * Check whether the Typesense server version supports field-level Snowball stemming (28+).
+     *
+     * @param string $version Typesense server version string from GET /debug.
+     * @return bool
+     */
+    public static function server_supports_stemming(string $version): bool {
+        $version = trim($version);
+        if ($version === '') {
+            return true;
+        }
+        return version_compare($version, '28.0', '>=');
     }
 
     /**
@@ -343,10 +364,9 @@ class engine extends \core_search\engine {
      * @return string collection name
      */
     protected function ensure_collection() {
-        static $verified = [];
         $client = $this->get_client();
         $name = $this->get_collection_name();
-        if (!empty($verified[$name])) {
+        if (!empty(static::$verifiedcollections[$name])) {
             return $name;
         }
         $desired = $this->get_schema_fields();
@@ -370,17 +390,27 @@ class engine extends \core_search\engine {
                 }
             }
             unset_config('stemming_reindex_needed', 'search_typesense');
-            $verified[$name] = true;
+            static::$verifiedcollections[$name] = true;
             return $name;
         }
         try {
             $existing = $client->get_collection($name);
-            if ($this->is_stemming_enabled() && !self::schema_has_stemming($existing)) {
+            $hasstem = self::schema_has_stemming($existing);
+            $supportsstem = true;
+            if ($this->is_stemming_enabled() && !$hasstem) {
+                $debug = $client->get_debug_info();
+                if (($debug['status'] ?? '') === 'ok') {
+                    $supportsstem = self::server_supports_stemming((string)($debug['data']['version'] ?? ''));
+                }
+            }
+            if (!$supportsstem || $hasstem) {
+                if (get_config('search_typesense', 'stemming_reindex_needed')) {
+                    unset_config('stemming_reindex_needed', 'search_typesense');
+                }
+            } else if ($this->is_stemming_enabled() && !$hasstem) {
                 if (get_config('search_typesense', 'stemming_reindex_needed') === false) {
                     set_config('stemming_reindex_needed', 1, 'search_typesense');
                 }
-            } else if (self::schema_has_stemming($existing) && get_config('search_typesense', 'stemming_reindex_needed')) {
-                unset_config('stemming_reindex_needed', 'search_typesense');
             }
             $existingnames = [];
             foreach ($existing['fields'] ?? [] as $field) {
@@ -402,7 +432,7 @@ class engine extends \core_search\engine {
         } catch (\Throwable $e) {
             debugging('Typesense schema migration check skipped: ' . $e->getMessage(), DEBUG_DEVELOPER);
         }
-        $verified[$name] = true;
+        static::$verifiedcollections[$name] = true;
         return $name;
     }
 
@@ -1792,15 +1822,59 @@ class engine extends \core_search\engine {
         $client = $this->get_client();
         if ($areaid) {
             $client->delete_by_filter($collection, 'areaid:"' . str_replace('"', '', $areaid) . '"');
-        } else {
-            // Removing the entire collection is the simplest way to wipe the index.
-            try {
-                $client->delete_collection($collection);
-            } catch (\moodle_exception $e) {
-                unset($e);
-            }
-            $this->ensure_collection();
+            return;
         }
+        // Resolve alias target when the configured name is a collection alias, preserving synonym/curation sets.
+        $physical = $collection;
+        $isalias = false;
+        try {
+            $alias = $client->get_alias($collection);
+            if ($alias !== null && !empty($alias['collection_name'])) {
+                $physical = (string)$alias['collection_name'];
+                $isalias = true;
+            }
+        } catch (\Throwable $e) {
+            unset($e);
+        }
+
+        $extra = [];
+        try {
+            $oldinfo = $client->get_collection($physical);
+            if (!empty($oldinfo['synonym_sets']) && is_array($oldinfo['synonym_sets'])) {
+                $extra['synonym_sets'] = $oldinfo['synonym_sets'];
+            }
+            if (!empty($oldinfo['curation_sets']) && is_array($oldinfo['curation_sets'])) {
+                $extra['curation_sets'] = $oldinfo['curation_sets'];
+            }
+        } catch (\Throwable $e) {
+            unset($e);
+        }
+
+        try {
+            $client->delete_collection($physical);
+        } catch (\moodle_exception $e) {
+            unset($e);
+        }
+
+        $desired = $this->get_schema_fields();
+        try {
+            $client->create_collection($physical, $desired, 'modified', $extra);
+        } catch (\moodle_exception $e) {
+            if ($e->debuginfo === 'HTTP 400' && stripos($e->getMessage(), 'stem') !== false) {
+                $fallback = array_map(static function (array $field): array {
+                    unset($field['stem']);
+                    return $field;
+                }, $desired);
+                $client->create_collection($physical, $fallback, 'modified', $extra);
+            } else {
+                throw $e;
+            }
+        }
+        if ($isalias) {
+            $client->upsert_alias($collection, $physical);
+        }
+        unset(static::$verifiedcollections[$collection]);
+        unset_config('stemming_reindex_needed', 'search_typesense');
     }
 
     /**
@@ -1856,6 +1930,8 @@ class engine extends \core_search\engine {
         ];
         if ($q !== '*') {
             $params['search_cutoff_ms'] = 2500;
+            $params['enable_typos_for_numerical_tokens'] = false;
+            $params['enable_typos_for_alpha_numerical_tokens'] = false;
             if ($this->is_numeric_query((string)$q)) {
                 $params['num_typos'] = 0;
                 $params['typo_tokens_threshold'] = 0;

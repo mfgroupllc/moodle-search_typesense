@@ -37,6 +37,8 @@ $contextid = optional_param('context', 0, PARAM_INT);
 $scope = optional_param('scope', course_scope::default_scope(), PARAM_ALPHA);
 // Set by the "search only this scope" link after an automatic switch to Search everything.
 $scopeonly = optional_param('scopeonly', 0, PARAM_BOOL);
+// Set by the "Search exact words only" link to skip relaxed multi-word fallback.
+$exactonly = optional_param('exactonly', 0, PARAM_BOOL);
 $validscopes = course_scope::valid_scopes();
 if (!in_array($scope, $validscopes, true)) {
     $scope = course_scope::default_scope();
@@ -140,6 +142,9 @@ $urlparams = ['scope' => $scope, 'page' => $page, 'context' => $contextid];
 if ($scopeonly) {
     $urlparams['scopeonly'] = 1;
 }
+if ($exactonly) {
+    $urlparams['exactonly'] = 1;
+}
 $userareaids = [];
 $emptyareas = false;
 if ($data) {
@@ -202,10 +207,12 @@ $switchedfrom = '';
 if ($data) {
     $searchstart = microtime(true);
     $candidateengine = new candidate_engine(hook_callbacks::is_alternate_engine());
+    $deadline = candidate_engine::default_deadline();
+    $canrelax = !$exactonly && $candidateengine->can_relax_query($data);
     $deferfallback = ($page === 0 && $scope !== 'all' && !$scopeonly && in_array('all', $validscopes, true));
     $results = $emptyareas ? (object)[
         'results' => [], 'actualpage' => 0, 'totalcount' => 0, 'hasmore' => false, 'limited' => false, 'relaxed' => false,
-    ] : $candidateengine->search_page($data, $page, !$deferfallback);
+    ] : $candidateengine->search_page($data, $page, $canrelax && !$deferfallback, $deadline, false);
     if (
         empty($results->results) && $page === 0 && $scope !== 'videotime' && empty($requestedareaids) &&
             $cat && $cat->get_name() !== manager::SEARCH_AREA_CATEGORY_ALL
@@ -217,7 +224,13 @@ if ($data) {
                 array_keys($allcat->get_areas())
             );
             $fallbackdata->cat = $allcat->get_name();
-            $fallbackresults = $candidateengine->search_page($fallbackdata, 0, !$deferfallback);
+            $fallbackresults = $candidateengine->search_page(
+                $fallbackdata,
+                0,
+                $canrelax && !$deferfallback,
+                $deadline,
+                false
+            );
             if (!empty($fallbackresults->results)) {
                 $results = $fallbackresults;
                 $cat = $allcat;
@@ -228,7 +241,8 @@ if ($data) {
     }
     $everywheredata = null;
     if (
-        empty($results->results) && !$results->hasmore && empty($results->limited) && $deferfallback
+        empty($results->results) && !$results->hasmore && empty($results->limited) &&
+            $deferfallback && microtime(true) < $deadline
     ) {
         // Nothing matched strictly in the chosen scope, so check Search everything strictly before relaxing terms.
         $everywhereareas = $userareaids;
@@ -243,32 +257,44 @@ if ($data) {
             $everywheredata->areaids = $everywhereareas;
             $everywheredata->scope = 'all';
             $everywheredata->scopecourseids = course_scope::courseids('all');
-            $everywhereresults = $candidateengine->search_page($everywheredata, 0, false);
+            $everywhereresults = $candidateengine->search_page($everywheredata, 0, false, $deadline, false);
             if (!empty($everywhereresults->results)) {
                 $switchedfrom = $scope;
                 $scope = 'all';
                 $data = $everywheredata;
                 $results = $everywhereresults;
                 $url->param('scope', 'all');
+            } else if (!empty($everywhereresults->limited)) {
+                $results->limited = true;
             }
         }
     }
-    if (empty($results->results) && !$results->hasmore && empty($results->limited) && $deferfallback) {
-        // No strict match anywhere: try relaxed matching in the chosen scope first, then Search everything.
+    if (
+        empty($results->results) && !$results->hasmore && empty($results->limited) &&
+            $deferfallback && $canrelax && microtime(true) < $deadline
+    ) {
+        // No strict match anywhere: run relaxed-only fallback in the chosen scope first, then Search everything.
         if (!$emptyareas) {
-            $relaxedlocal = $candidateengine->search_page($data, 0, true);
+            $relaxedlocal = $candidateengine->search_page($data, 0, true, $deadline, true);
             if (!empty($relaxedlocal->results)) {
                 $results = $relaxedlocal;
+            } else if (!empty($relaxedlocal->limited)) {
+                $results->limited = true;
             }
         }
-        if (empty($results->results) && empty($results->limited) && $everywheredata !== null) {
-            $relaxedeverywhere = $candidateengine->search_page($everywheredata, 0, true);
+        if (
+            empty($results->results) && empty($results->limited) &&
+                $everywheredata !== null && microtime(true) < $deadline
+        ) {
+            $relaxedeverywhere = $candidateengine->search_page($everywheredata, 0, true, $deadline, true);
             if (!empty($relaxedeverywhere->results)) {
                 $switchedfrom = $scope;
                 $scope = 'all';
                 $data = $everywheredata;
                 $results = $relaxedeverywhere;
                 $url->param('scope', 'all');
+            } else if (!empty($relaxedeverywhere->limited)) {
+                $results->limited = true;
             }
         }
     }
@@ -333,7 +359,11 @@ if ($switchedfrom !== '') {
 }
 if ($results) {
     if (!empty($results->relaxed) && !empty($results->results)) {
-        echo $OUTPUT->notification(get_string('searchrelaxed', 'search_typesense'), 'notifyinfo');
+        $exactonlylink = html_writer::link(
+            new moodle_url($url, ['exactonly' => 1, 'page' => 0]),
+            get_string('searchrelaxed_exactonly', 'search_typesense')
+        );
+        echo $OUTPUT->notification(get_string('searchrelaxed', 'search_typesense') . ' ' . $exactonlylink, 'notifyinfo');
     }
     if ($results->limited) {
         echo $OUTPUT->notification(get_string('searchlimited', 'search_typesense'), 'notifyinfo');

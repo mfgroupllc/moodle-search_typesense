@@ -60,6 +60,14 @@ class candidate_engine extends engine {
     /** @var int Typo matching threshold used when retrying a zero-result query in relaxed mode. */
     protected const FALLBACK_TYPO_THRESHOLD = 100;
 
+    /** @var string[] Common English stopwords ignored when computing relaxed-query match coverage. */
+    protected const RELAXED_STOPWORDS = [
+        'a', 'an', 'the', 'and', 'or', 'of', 'in', 'on', 'to', 'for', 'with',
+        'is', 'are', 'was', 'were', 'be', 'do', 'does', 'did', 'i', 'my', 'me',
+        'we', 'you', 'your', 'how', 'where', 'when', 'what', 'why', 'who',
+        'can', 'cant', 'from', 'at', 'by', 'about', 'into', 'this', 'that',
+    ];
+
     /** @var access_manager Access calculations cached only for this request. */
     protected $accessmanager;
 
@@ -85,6 +93,37 @@ class candidate_engine extends engine {
     }
 
     /**
+     * Return a default request deadline timestamp using TIME_BUDGET.
+     *
+     * @return float
+     */
+    public static function default_deadline(): float {
+        return microtime(true) + static::TIME_BUDGET;
+    }
+
+    /**
+     * Whether relaxed fallback is eligible for the given search filters (multi-word, non-numeric, relevance-sorted).
+     *
+     * @param \stdClass $filters Search filters.
+     * @return bool
+     */
+    public function can_relax_query(\stdClass $filters): bool {
+        if (!$this->is_relaxed_fallback_enabled()) {
+            return false;
+        }
+        $order = (string)($filters->order ?? '');
+        if ($order === self::SORT_DATE_DESC || $order === self::SORT_DATE_ASC) {
+            return false;
+        }
+        $rawq = (string)($filters->q ?? '');
+        $normq = trim((string)preg_replace('/_+/', ' ', $rawq));
+        if ($normq === '' || $normq === '*' || $this->is_numeric_query($normq)) {
+            return false;
+        }
+        return preg_match('/\s+/u', $normq) === 1;
+    }
+
+    /**
      * Return an authorized page, with no unverified backend result counts.
      *
      * limited means scanning stopped before enough results or proven exhaustion.
@@ -93,11 +132,22 @@ class candidate_engine extends engine {
      * @param \stdClass $filters Original search filters, plus optional scopecourseids.
      * @param int $page Zero-based result page.
      * @param bool $allowfallback Whether to retry with relaxed matching if the strict pass returns zero results.
+     * @param float|null $deadline Optional shared UNIX microtime deadline across chained calls.
+     * @param bool $relaxedonly When true, skip strict/priority passes and run only the relaxed fallback pass.
      * @return \stdClass Results, actualpage, totalcount, hasmore, limited and relaxed.
      */
-    public function search_page(\stdClass $filters, int $page, bool $allowfallback = true): \stdClass {
+    public function search_page(
+        \stdClass $filters,
+        int $page,
+        bool $allowfallback = true,
+        ?float $deadline = null,
+        bool $relaxedonly = false
+    ): \stdClass {
         require_capability('moodle/search:query', \context_system::instance());
         $started = microtime(true);
+        $deadline = $deadline ?? ($started + static::TIME_BUDGET);
+        // Translate shared deadline into an effective budget start compatible with prepend_priority_* helpers.
+        $budgetstart = $deadline - static::TIME_BUDGET;
         $perpage = \core_search\manager::DISPLAY_RESULTS_PER_PAGE;
         $maxresults = \core_search\manager::MAX_RESULTS;
         $page = max(0, min($page, (int)ceil($maxresults / $perpage) - 1));
@@ -130,60 +180,25 @@ class candidate_engine extends engine {
             $filters->candidatecourseids = $accessible;
         }
 
-        $params = $this->candidate_params($filters, $scope, $areas);
+        $params = $this->candidate_params($filters, $scope, $areas, $relaxedonly);
         $documents = [];
         $seen = [];
 
         $isrelevancesort = empty($filters->order) || $filters->order === 'relevance';
         $hasquery = trim((string)($filters->q ?? '')) !== '' && trim((string)$filters->q) !== '*';
-        if ($page === 0 && $isrelevancesort && in_array('core_course-course', $areas, true) && $hasquery) {
-            $maxpriority = ($areas === ['core_course-course']) ? $target : min(5, $target);
-            $documents = $this->prepend_priority_courses($filters, $initialscope, $seen, $started, $maxpriority);
-        }
         $videoareas = $this->priority_videotime_areas($areas);
-        if ($page === 0 && $isrelevancesort && $videoareas && $hasquery && count($documents) < $target) {
-            $videodocs = $this->prepend_priority_videotime(
-                $filters,
-                $scope,
-                $videoareas,
-                $seen,
-                $started,
-                min(3, $target - count($documents))
-            );
-            if ($videodocs) {
-                $documents = array_merge($documents, $videodocs);
-            }
-        }
-        if (
-            $page === 0 && $isrelevancesort && in_array(user_profile_fields::USER_AREA_ID, $areas, true) &&
-                $hasquery && count($documents) < $target
-        ) {
-            $maxuserpriority = ($areas === [user_profile_fields::USER_AREA_ID])
-                ? ($target - count($documents))
-                : min(5, $target - count($documents));
-            $userdocs = $this->prepend_priority_users($filters, $seen, $started, $maxuserpriority);
-            if ($userdocs) {
-                $documents = array_merge($documents, $userdocs);
-            }
-        }
 
-        $scan = $this->scan_candidates($params, $filters, $scope, $areas, $documents, $seen, $target, $started);
-        $exhausted = $scan['exhausted'];
-        $limited = $scan['limited'];
-        $relaxed = false;
-
-        if (
-            $allowfallback && count($documents) === 0 && $exhausted && !$limited &&
-                $this->should_run_relaxed_fallback($params, $limited, $started)
-        ) {
-            $seen = [];
+        if ($relaxedonly) {
+            if (!$this->should_run_relaxed_fallback($params, false, $budgetstart)) {
+                return $this->page_result([], 0, false, microtime(true) >= $deadline, false);
+            }
             if ($page === 0 && $isrelevancesort && $videoareas && $hasquery) {
                 $videodocs = $this->prepend_priority_videotime(
                     $filters,
                     $scope,
                     $videoareas,
                     $seen,
-                    $started,
+                    $budgetstart,
                     min(3, $target),
                     true
                 );
@@ -191,7 +206,8 @@ class candidate_engine extends engine {
                     $documents = array_merge($documents, $videodocs);
                 }
             }
-            $relaxedparams = $this->relaxed_params($params, $started);
+            $relaxedparams = $this->relaxed_params($params, $budgetstart);
+            $mintokens = $this->relaxed_min_tokens_matched((string)($relaxedparams['q'] ?? ''));
             $fallbackscan = $this->scan_candidates(
                 $relaxedparams,
                 $filters,
@@ -200,12 +216,85 @@ class candidate_engine extends engine {
                 $documents,
                 $seen,
                 $target,
-                $started
+                $budgetstart,
+                $mintokens
             );
             $exhausted = $fallbackscan['exhausted'];
             $limited = $fallbackscan['limited'];
-            if (count($documents) > 0) {
-                $relaxed = true;
+            $relaxed = count($documents) > 0;
+        } else {
+            if ($page === 0 && $isrelevancesort && in_array('core_course-course', $areas, true) && $hasquery) {
+                $maxpriority = ($areas === ['core_course-course']) ? $target : min(5, $target);
+                $documents = $this->prepend_priority_courses($filters, $initialscope, $seen, $budgetstart, $maxpriority);
+            }
+            if ($page === 0 && $isrelevancesort && $videoareas && $hasquery && count($documents) < $target) {
+                $videodocs = $this->prepend_priority_videotime(
+                    $filters,
+                    $scope,
+                    $videoareas,
+                    $seen,
+                    $budgetstart,
+                    min(3, $target - count($documents))
+                );
+                if ($videodocs) {
+                    $documents = array_merge($documents, $videodocs);
+                }
+            }
+            if (
+                $page === 0 && $isrelevancesort && in_array(user_profile_fields::USER_AREA_ID, $areas, true) &&
+                    $hasquery && count($documents) < $target
+            ) {
+                $maxuserpriority = ($areas === [user_profile_fields::USER_AREA_ID])
+                    ? ($target - count($documents))
+                    : min(5, $target - count($documents));
+                $userdocs = $this->prepend_priority_users($filters, $seen, $budgetstart, $maxuserpriority);
+                if ($userdocs) {
+                    $documents = array_merge($documents, $userdocs);
+                }
+            }
+
+            $scan = $this->scan_candidates($params, $filters, $scope, $areas, $documents, $seen, $target, $budgetstart);
+            $exhausted = $scan['exhausted'];
+            $limited = $scan['limited'];
+            $relaxed = false;
+
+            if (
+                $allowfallback && count($documents) === 0 && $exhausted && !$limited &&
+                    $this->should_run_relaxed_fallback($params, $limited, $budgetstart)
+            ) {
+                $seen = [];
+                if ($page === 0 && $isrelevancesort && $videoareas && $hasquery) {
+                    $videodocs = $this->prepend_priority_videotime(
+                        $filters,
+                        $scope,
+                        $videoareas,
+                        $seen,
+                        $budgetstart,
+                        min(3, $target),
+                        true
+                    );
+                    if ($videodocs) {
+                        $documents = array_merge($documents, $videodocs);
+                    }
+                }
+                $relaxedparams = $this->relaxed_params($params, $budgetstart);
+                $mintokens = $this->relaxed_min_tokens_matched((string)($relaxedparams['q'] ?? ''));
+                $fallbackscan = $this->scan_candidates(
+                    $relaxedparams,
+                    $filters,
+                    $scope,
+                    $areas,
+                    $documents,
+                    $seen,
+                    $target,
+                    $budgetstart,
+                    $mintokens
+                );
+                $exhausted = $fallbackscan['exhausted'];
+                $limited = $fallbackscan['limited'];
+                if (count($documents) > 0) {
+                    $relaxed = true;
+                }
             }
         }
 
@@ -230,6 +319,7 @@ class candidate_engine extends engine {
      * @param array $seen Reference to seen document IDs map.
      * @param int $target Maximum authorized documents needed.
      * @param float $started Request start microtime.
+     * @param int $mintokensmatched Optional minimum tokens_matched required on relaxed hits.
      * @return array{exhausted:bool, limited:bool, scanned:int}
      */
     protected function scan_candidates(
@@ -240,7 +330,8 @@ class candidate_engine extends engine {
         array &$documents,
         array &$seen,
         int $target,
-        float $started
+        float $started,
+        int $mintokensmatched = 0
     ): array {
         $scanned = 0;
         $backendpage = 1;
@@ -276,6 +367,13 @@ class candidate_engine extends engine {
                     break;
                 }
                 $scanned++;
+                if (
+                    $mintokensmatched > 1 &&
+                    isset($hit['text_match_info']['tokens_matched']) &&
+                    (int)$hit['text_match_info']['tokens_matched'] < $mintokensmatched
+                ) {
+                    continue;
+                }
                 $data = $this->candidate_data($hit);
                 if ($data === null || isset($seen[$data['id']])) {
                     continue;
@@ -352,9 +450,15 @@ class candidate_engine extends engine {
      * @param \stdClass $filters Search filters.
      * @param array|null $scope Resolved course restriction.
      * @param string[] $areas Enabled/requested areas.
+     * @param bool $skipproextend Skip pro_bridge::extend_candidate_params() (used on relaxed-only fallback).
      * @return array
      */
-    protected function candidate_params(\stdClass $filters, ?array $scope, array $areas): array {
+    protected function candidate_params(
+        \stdClass $filters,
+        ?array $scope,
+        array $areas,
+        bool $skipproextend = false
+    ): array {
         global $USER;
         $tick = chr(96);
         $quoted = array_map(function ($area) use ($tick) {
@@ -400,6 +504,8 @@ class candidate_engine extends engine {
             $params['drop_tokens_threshold'] = 0;
             $params['prioritize_token_position'] = 'true';
             $params['search_cutoff_ms'] = static::STRICT_CUTOFF_MS;
+            $params['enable_typos_for_numerical_tokens'] = false;
+            $params['enable_typos_for_alpha_numerical_tokens'] = false;
             if ($this->is_numeric_query($effectiveq)) {
                 $params['num_typos'] = 0;
                 $params['typo_tokens_threshold'] = 0;
@@ -423,7 +529,7 @@ class candidate_engine extends engine {
         } else if (($filters->order ?? '') === self::SORT_DATE_ASC) {
             $params['sort_by'] = 'modified:asc';
         }
-        return pro_bridge::extend_candidate_params($params, $filters, $scope, $areas);
+        return $skipproextend ? $params : pro_bridge::extend_candidate_params($params, $filters, $scope, $areas);
     }
 
     /**
@@ -440,6 +546,8 @@ class candidate_engine extends engine {
         $relaxed['drop_tokens_mode'] = $this->get_drop_tokens_mode();
         $relaxed['typo_tokens_threshold'] = max($this->get_typo_tokens_threshold(), static::FALLBACK_TYPO_THRESHOLD);
         $relaxed['num_typos'] = $this->get_num_typos();
+        $relaxed['enable_typos_for_numerical_tokens'] = false;
+        $relaxed['enable_typos_for_alpha_numerical_tokens'] = false;
         $remainingms = max(250, (int)round((static::TIME_BUDGET - (microtime(true) - $started)) * 1000));
         $relaxed['search_cutoff_ms'] = min(static::FALLBACK_CUTOFF_MS, $remainingms);
         return $relaxed;
@@ -448,8 +556,8 @@ class candidate_engine extends engine {
     /**
      * Decide whether a zero-result strict search should retry with relaxed matching.
      *
-     * Numeric lookups stay strictly exact. Single-word queries only retry when typo
-     * matching can widen past the strict typo_tokens_threshold.
+     * Only multi-word, non-numeric, relevance-sorted queries run relaxed fallback;
+     * single-word queries, numeric lookups, and date-sorted queries do not.
      *
      * @param array $params Strict Typesense search parameters.
      * @param bool $limited Whether the strict pass stopped early due to budget/cutoff.
@@ -457,17 +565,53 @@ class candidate_engine extends engine {
      * @return bool
      */
     protected function should_run_relaxed_fallback(array $params, bool $limited, float $started): bool {
-        if ($limited || !$this->is_relaxed_fallback_enabled() || microtime(true) - $started >= static::TIME_BUDGET) {
+        if (
+            $limited || !$this->is_relaxed_fallback_enabled() ||
+            !empty($params['sort_by']) || microtime(true) - $started >= static::TIME_BUDGET
+        ) {
             return false;
         }
         $q = trim((string)($params['q'] ?? ''));
         if ($q === '' || $q === '*' || $this->is_numeric_query($q)) {
             return false;
         }
-        if (strpos($q, ' ') !== false) {
-            return true;
+        return preg_match('/\s+/u', $q) === 1;
+    }
+
+    /**
+     * Count non-stopword tokens in a query for relaxed fallback match-coverage checks.
+     *
+     * @param string $q Query text.
+     * @return int
+     */
+    protected static function count_meaningful_tokens(string $q): int {
+        $words = preg_split('/\s+/u', \core_text::strtolower(trim($q)), -1, PREG_SPLIT_NO_EMPTY);
+        if (!$words) {
+            return 0;
         }
-        return $this->get_num_typos() > 0 && $this->get_typo_tokens_threshold() < static::FALLBACK_TYPO_THRESHOLD;
+        $stop = array_fill_keys(static::RELAXED_STOPWORDS, true);
+        $count = 0;
+        foreach ($words as $word) {
+            $clean = trim($word, " \t\n\r\0\x0B.,?!:;\"'()");
+            if ($clean !== '' && !isset($stop[$clean])) {
+                $count++;
+            }
+        }
+        return $count > 0 ? $count : count($words);
+    }
+
+    /**
+     * Minimum tokens_matched required on relaxed fallback hits so long questions cannot drop down to 1 stray word.
+     *
+     * @param string $q Query text.
+     * @return int
+     */
+    protected function relaxed_min_tokens_matched(string $q): int {
+        $words = preg_split('/\s+/u', trim($q), -1, PREG_SPLIT_NO_EMPTY);
+        if (!$words || count($words) <= 4) {
+            return 1;
+        }
+        return max(2, (int)ceil(self::count_meaningful_tokens($q) / 2));
     }
 
     /**
@@ -641,6 +785,8 @@ class candidate_engine extends engine {
             'page' => 1,
             'prefix' => 'true',
             'search_cutoff_ms' => 1000,
+            'enable_typos_for_numerical_tokens' => false,
+            'enable_typos_for_alpha_numerical_tokens' => false,
             'exclude_fields' => 'embedding',
             'filter_by' => implode(' && ', $clauses),
         ];
@@ -772,6 +918,8 @@ class candidate_engine extends engine {
             'page' => 1,
             'prefix' => 'true',
             'search_cutoff_ms' => 1500,
+            'enable_typos_for_numerical_tokens' => false,
+            'enable_typos_for_alpha_numerical_tokens' => false,
             'exclude_fields' => 'embedding',
             'filter_by' => implode(' && ', $clauses),
         ];
@@ -932,6 +1080,8 @@ class candidate_engine extends engine {
                 $fuzzparams['min_len_1typo'] = $this->get_min_len_1typo();
                 $fuzzparams['min_len_2typo'] = $this->get_min_len_2typo();
                 $fuzzparams['typo_tokens_threshold'] = $this->get_typo_tokens_threshold();
+                $fuzzparams['enable_typos_for_numerical_tokens'] = false;
+                $fuzzparams['enable_typos_for_alpha_numerical_tokens'] = false;
                 $resp1 = $this->get_client()->search($this->get_collection_name(), $fuzzparams);
                 if (!empty($resp1['hits']) && is_array($resp1['hits'])) {
                     $raws = array_merge($raws, $resp1['hits']);

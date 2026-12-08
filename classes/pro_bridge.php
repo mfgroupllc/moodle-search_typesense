@@ -149,9 +149,12 @@ class pro_bridge {
     /**
      * Record search telemetry for the optional Pro analytics and zero-result insights dashboard.
      *
+     * Ensures $results->relaxed is always normalized as a boolean so Pro analytics can track
+     * relaxed fallback matches separately from strict matches.
+     *
      * @param \stdClass $data Search filter data.
      * @param string $scope Active scope identifier.
-     * @param \stdClass $results Authorized search results object.
+     * @param \stdClass $results Authorized search results object (includes relaxed flag).
      * @param float $elapsed Search execution time in seconds.
      * @return void
      */
@@ -163,6 +166,7 @@ class pro_bridge {
     ): void {
         $class = self::PRO_CLASS;
         if (self::is_active() && method_exists($class, 'record_search_telemetry')) {
+            $results->relaxed = !empty($results->relaxed);
             $class::record_search_telemetry($data, $scope, $results, $elapsed);
         }
     }
