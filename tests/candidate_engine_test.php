@@ -154,7 +154,7 @@ final class candidate_engine_test extends \advanced_testcase {
         $this->setAdminUser();
 
         // Multi-word query: drop_tokens_threshold=0, strict typo_tokens_threshold=1, no max_candidates=200 explosion.
-        $multi = $this->call('candidate_params', [(object)['q' => 'clarified guidelines'], null, ['mod_page-activity']]);
+        $multi = $this->call('candidate_params', [(object)['q' => 'connected accounts'], null, ['mod_page-activity']]);
         $this->assertSame(0, $multi['drop_tokens_threshold']);
         $this->assertSame(2, $multi['num_typos']);
         $this->assertSame(4, $multi['min_len_1typo']);
@@ -203,7 +203,7 @@ final class candidate_engine_test extends \advanced_testcase {
         $this->resetAfterTest();
         $started = microtime(true);
 
-        $base = ['q' => 'clarified guidelines', 'drop_tokens_threshold' => 0, 'typo_tokens_threshold' => 1, 'page' => 2];
+        $base = ['q' => 'connected accounts', 'drop_tokens_threshold' => 0, 'typo_tokens_threshold' => 1, 'page' => 2];
         $relaxed = $this->call('relaxed_params', [$base, $started]);
         $this->assertSame(1, $relaxed['drop_tokens_threshold']);
         $this->assertSame('both_sides:3', $relaxed['drop_tokens_mode']);
@@ -215,37 +215,42 @@ final class candidate_engine_test extends \advanced_testcase {
         $this->assertLessThanOrEqual(2000, $relaxed['search_cutoff_ms']);
 
         // Only multi-word, non-numeric, relevance-sorted queries run relaxed fallback; single-word and numeric skip.
-        $this->assertTrue($this->call('should_run_relaxed_fallback', [['q' => 'clarified guidelines'], false, $started]));
+        $this->assertTrue($this->call('should_run_relaxed_fallback', [['q' => 'connected accounts'], false, $started]));
         $this->assertFalse($this->call('should_run_relaxed_fallback', [['q' => 'assignment'], false, $started]));
         $this->assertFalse($this->call('should_run_relaxed_fallback', [['q' => '9999'], false, $started]));
         $this->assertFalse($this->call('should_run_relaxed_fallback', [['q' => 'ce130 2611'], false, $started]));
+        $this->assertFalse($this->call('should_run_relaxed_fallback', [['q' => 'ce 130 2611'], false, $started]));
+        $this->assertTrue($this->call('should_run_relaxed_fallback', [['q' => 'week 3 lecture'], false, $started]));
         $this->assertFalse($this->call('should_run_relaxed_fallback', [['q' => 'where do i find my'], false, $started]));
         $this->assertFalse($this->call('should_run_relaxed_fallback', [['q' => '*'], false, $started]));
-        $this->assertFalse($this->call('should_run_relaxed_fallback', [['q' => 'clarified guidelines'], true, $started]));
+        $this->assertFalse($this->call('should_run_relaxed_fallback', [['q' => 'connected accounts'], true, $started]));
         $this->assertFalse($this->call(
             'should_run_relaxed_fallback',
-            [['q' => 'clarified guidelines', 'sort_by' => 'modified:desc'], false, $started]
+            [['q' => 'connected accounts', 'sort_by' => 'modified:desc'], false, $started]
         ));
 
         $engine = new candidate_engine();
-        $this->assertTrue($engine->can_relax_query((object)['q' => 'clarified guidelines']));
+        $this->assertTrue($engine->can_relax_query((object)['q' => 'connected accounts']));
         $this->assertFalse($engine->can_relax_query((object)['q' => 'assignment']));
         $this->assertFalse($engine->can_relax_query((object)['q' => '9999']));
         $this->assertFalse($engine->can_relax_query((object)['q' => 'ce130 2611']));
+        $this->assertFalse($engine->can_relax_query((object)['q' => 'ce 130 2611']));
+        $this->assertTrue($engine->can_relax_query((object)['q' => 'week 3 lecture']));
         $this->assertFalse($engine->can_relax_query((object)['q' => 'where do i find my']));
-        $this->assertFalse($engine->can_relax_query((object)['q' => 'clarified guidelines', 'order' => 'datedesc']));
+        $this->assertFalse($engine->can_relax_query((object)['q' => 'connected accounts', 'order' => 'datedesc']));
 
         // Relaxed coverage gates: 2-4 word queries accept 1 match; 5+ word questions require >= half non-stopwords.
-        $this->assertSame(1, $this->call('relaxed_min_tokens_matched', ['clarified guidelines']));
-        $this->assertSame(1, $this->call('relaxed_min_tokens_matched', ['large dice module one']));
+        $this->assertSame(1, $this->call('relaxed_min_tokens_matched', ['connected accounts']));
+        $this->assertSame(1, $this->call('relaxed_min_tokens_matched', ['resource collection alpha']));
         $this->assertSame(2, $this->call('relaxed_min_tokens_matched', ['where do i find my grades for week 3']));
         $this->assertSame(3, $this->call('relaxed_min_tokens_matched', ['submit written assignment grades week module']));
-        $this->assertSame('find grades week 3', $this->call('strip_relaxed_stopwords', ['where do i find my grades for week 3']));
+        $this->assertSame('grades week 3', $this->call('strip_relaxed_stopwords', ['where do i find my grades for week 3']));
+        $this->assertSame(2, $this->call('relaxed_min_tokens_matched', ['where do i find my grades for week 3']));
         $this->assertSame(0, $this->call('count_meaningful_tokens', ['where do i']));
 
         set_config('relaxedfallback', 0, 'search_typesense');
-        $this->assertFalse($this->call('should_run_relaxed_fallback', [['q' => 'clarified guidelines'], false, $started]));
-        $this->assertFalse($engine->can_relax_query((object)['q' => 'clarified guidelines']));
+        $this->assertFalse($this->call('should_run_relaxed_fallback', [['q' => 'connected accounts'], false, $started]));
+        $this->assertFalse($engine->can_relax_query((object)['q' => 'connected accounts']));
     }
 
     /**
@@ -418,7 +423,7 @@ final class candidate_engine_test extends \advanced_testcase {
         };
 
         $filters = (object)[
-            'q' => 'clarified guidelines',
+            'q' => 'connected accounts',
             'areaids' => ['mod_page-activity'],
             'scope' => 'all',
             'scopecourseids' => null,
@@ -427,7 +432,7 @@ final class candidate_engine_test extends \advanced_testcase {
         // Case 1: Strict pass returns results -> fallback is NOT invoked.
         $stubclient->calls = [];
         $stubclient->responsesbydrop = [
-            0 => ['hits' => [$makerecord('mod_page-activity-101', 'Clarified Guidelines')], 'found' => 1],
+            0 => ['hits' => [$makerecord('mod_page-activity-101', 'Connected Accounts')], 'found' => 1],
             1 => ['hits' => [$makerecord('mod_page-activity-102', 'Fallback Doc')], 'found' => 1],
         ];
         $res1 = $engine->search_page($filters, 0);
@@ -438,9 +443,10 @@ final class candidate_engine_test extends \advanced_testcase {
 
         // Case 2: Strict pass returns 0 hits -> relaxed fallback runs once and returns hits with relaxed=true.
         $stubclient->calls = [];
+        $engine->paramfilters = [];
         $stubclient->responsesbydrop = [
             0 => ['hits' => [], 'found' => 0],
-            1 => ['hits' => [$makerecord('mod_page-activity-103', 'Connecting Guidelines', 1)], 'found' => 1],
+            1 => ['hits' => [$makerecord('mod_page-activity-103', 'Connecting Accounts', 1)], 'found' => 1],
         ];
         $res2 = $engine->search_page($filters, 0);
         $this->assertCount(1, $res2->results);
@@ -449,6 +455,8 @@ final class candidate_engine_test extends \advanced_testcase {
         $this->assertSame(0, $stubclient->calls[0]['drop_tokens_threshold']);
         $this->assertSame(1, $stubclient->calls[1]['drop_tokens_threshold']);
         $this->assertSame('both_sides:3', $stubclient->calls[1]['drop_tokens_mode']);
+        $this->assertTrue(!empty($engine->paramfilters[1]->skipproextend));
+        $this->assertArrayNotHasKey('vector_query', $stubclient->calls[1]);
 
         // Case 3: Relaxed-only mode runs ONLY the single relaxed call without repeating strict pass.
         $stubclient->calls = [];
@@ -494,6 +502,17 @@ final class candidate_engine_test extends \advanced_testcase {
         $this->assertCount(0, $rescode->results);
         $this->assertCount(1, $stubclient->calls);
 
+        $stubclient->calls = [];
+        $longnumericfilters = clone $filters;
+        $longnumericfilters->q = 'ce 130 2611';
+        $stubclient->responsesbydrop = [
+            0 => ['hits' => [], 'found' => 0],
+            1 => ['hits' => [$makerecord('mod_page-activity-109', 'Term 2611', 1)], 'found' => 1],
+        ];
+        $reslongnumeric = $engine->search_page($longnumericfilters, 0);
+        $this->assertCount(0, $reslongnumeric->results);
+        $this->assertCount(1, $stubclient->calls);
+
         // Case 6: Long 5+ word relaxed query filters out low tokens_matched noise hits.
         $stubclient->calls = [];
         $longfilters = clone $filters;
@@ -503,7 +522,7 @@ final class candidate_engine_test extends \advanced_testcase {
             1 => [
                 'hits' => [
                     $makerecord('mod_page-activity-107', 'Missing Match Data'),
-                    $makerecord('mod_page-activity-104', 'Unrelated Week Noise', 1),
+                    $makerecord('mod_page-activity-104', 'Week 3 Only', 1),
                     $makerecord('mod_page-activity-105', 'Week 3 Grades Guide', 3),
                 ],
                 'found' => 2,
@@ -512,13 +531,13 @@ final class candidate_engine_test extends \advanced_testcase {
         $res7 = $engine->search_page($longfilters, 0);
         $this->assertCount(1, $res7->results);
         $this->assertSame('Week 3 Grades Guide', $res7->results[0]->get('title'));
-        $this->assertSame('find grades week 3', $stubclient->calls[1]['q']);
+        $this->assertSame('grades week 3', $stubclient->calls[1]['q']);
 
         $stubclient->calls = [];
         $engine->paramfilters = [];
         $stubclient->responsesbydrop = [
             0 => ['hits' => [], 'found' => 0],
-            1 => ['hits' => [$makerecord('mod_page-activity-108', 'Connecting Guidelines', 1)], 'found' => 1],
+            1 => ['hits' => [$makerecord('mod_page-activity-108', 'Connecting Accounts', 1)], 'found' => 1],
         ];
         $engine->search_page($filters, 1);
         $this->assertCount(2, $stubclient->calls);
@@ -563,11 +582,11 @@ final class candidate_engine_test extends \advanced_testcase {
         $ref->setAccessible(true);
         $params = $ref->invoke(
             $subclass,
-            (object)['q' => 'clarified guidelines'],
+            (object)['q' => 'connected accounts'],
             null,
             ['mod_page-activity']
         );
-        $this->assertSame('clarified guidelines', $params['q']);
+        $this->assertSame('connected accounts', $params['q']);
         $this->assertSame(0, $params['drop_tokens_threshold']);
     }
 }

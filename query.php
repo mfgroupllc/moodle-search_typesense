@@ -238,6 +238,8 @@ if ($data) {
                 $cat = $allcat;
                 $data = $fallbackdata;
                 $url->param('cat', $allcat->get_name());
+            } else if (!empty($fallbackresults->limited)) {
+                $results->limited = true;
             }
         }
     }

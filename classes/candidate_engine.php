@@ -66,6 +66,7 @@ class candidate_engine extends engine {
         'is', 'are', 'was', 'were', 'be', 'do', 'does', 'did', 'i', 'my', 'me',
         'we', 'you', 'your', 'how', 'where', 'when', 'what', 'why', 'who',
         'can', 'cant', 'from', 'at', 'by', 'about', 'into', 'this', 'that',
+        'find', 'get', 'see', 'need', 'help',
     ];
 
     /** @var access_manager Access calculations cached only for this request. */
@@ -121,7 +122,8 @@ class candidate_engine extends engine {
             return false;
         }
         return preg_match('/\s+/u', $normq) === 1 &&
-            !self::has_alphanumeric_token($normq) && self::count_meaningful_tokens($normq) > 1;
+            !self::has_alphanumeric_token($normq) && !self::has_long_numeric_token($normq) &&
+            self::count_meaningful_tokens($normq) > 1;
     }
 
     /**
@@ -212,7 +214,7 @@ class candidate_engine extends engine {
                     $documents = array_merge($documents, $videodocs);
                 }
             }
-            $relaxedparams = $this->build_relaxed_params($params, $filters, $scope, $areas, $page, $budgetstart);
+            $relaxedparams = $this->build_relaxed_params($filters, $scope, $areas, $budgetstart);
             $mintokens = $this->relaxed_min_tokens_matched((string)($filters->q ?? ''));
             $fallbackscan = $this->scan_candidates(
                 $relaxedparams,
@@ -283,7 +285,7 @@ class candidate_engine extends engine {
                         $documents = array_merge($documents, $videodocs);
                     }
                 }
-                $relaxedparams = $this->build_relaxed_params($params, $filters, $scope, $areas, $page, $budgetstart);
+                $relaxedparams = $this->build_relaxed_params($filters, $scope, $areas, $budgetstart);
                 $mintokens = $this->relaxed_min_tokens_matched((string)($filters->q ?? ''));
                 $fallbackscan = $this->scan_candidates(
                     $relaxedparams,
@@ -560,29 +562,23 @@ class candidate_engine extends engine {
     }
 
     /**
-     * Build relaxed parameters without Pro's vector query when searching beyond the first page.
+     * Build relaxed parameters from core filters only, without Pro's vector query.
      *
-     * @param array $params Existing Typesense parameters.
      * @param \stdClass $filters Search filters.
      * @param array|null $scope Resolved course restriction.
      * @param string[] $areas Enabled/requested areas.
-     * @param int $page Zero-based result page.
      * @param float $started Request start microtime.
      * @return array
      */
     protected function build_relaxed_params(
-        array $params,
         \stdClass $filters,
         ?array $scope,
         array $areas,
-        int $page,
         float $started
     ): array {
-        if ($page > 0) {
-            $fallbackfilters = clone $filters;
-            $fallbackfilters->skipproextend = true;
-            $params = $this->candidate_params($fallbackfilters, $scope, $areas);
-        }
+        $fallbackfilters = clone $filters;
+        $fallbackfilters->skipproextend = true;
+        $params = $this->candidate_params($fallbackfilters, $scope, $areas);
         return $this->relaxed_params($params, $started);
     }
 
@@ -607,6 +603,7 @@ class candidate_engine extends engine {
         $q = trim((string)($params['q'] ?? ''));
         if (
             $q === '' || $q === '*' || $this->is_numeric_query($q) || self::has_alphanumeric_token($q) ||
+            self::has_long_numeric_token($q) ||
             self::count_meaningful_tokens($q) < 2
         ) {
             return false;
@@ -627,6 +624,25 @@ class candidate_engine extends engine {
         }
         foreach ($tokens as $token) {
             if (preg_match('/\p{L}/u', $token) === 1 && preg_match('/\p{N}/u', $token) === 1) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Detect four-or-more-digit numeric tokens that should remain exact in a mixed query.
+     *
+     * @param string $q Query text.
+     * @return bool
+     */
+    protected static function has_long_numeric_token(string $q): bool {
+        $tokens = preg_split('/[^\p{L}\p{N}]+/u', trim($q), -1, PREG_SPLIT_NO_EMPTY);
+        if (!$tokens) {
+            return false;
+        }
+        foreach ($tokens as $token) {
+            if (preg_match('/^\p{N}{4,}$/u', $token) === 1) {
                 return true;
             }
         }
