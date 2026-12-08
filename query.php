@@ -202,9 +202,10 @@ $switchedfrom = '';
 if ($data) {
     $searchstart = microtime(true);
     $candidateengine = new candidate_engine(hook_callbacks::is_alternate_engine());
+    $deferfallback = ($page === 0 && $scope !== 'all' && !$scopeonly && in_array('all', $validscopes, true));
     $results = $emptyareas ? (object)[
-        'results' => [], 'actualpage' => 0, 'totalcount' => 0, 'hasmore' => false, 'limited' => false,
-    ] : $candidateengine->search_page($data, $page);
+        'results' => [], 'actualpage' => 0, 'totalcount' => 0, 'hasmore' => false, 'limited' => false, 'relaxed' => false,
+    ] : $candidateengine->search_page($data, $page, !$deferfallback);
     if (
         empty($results->results) && $page === 0 && $scope !== 'videotime' && empty($requestedareaids) &&
             $cat && $cat->get_name() !== manager::SEARCH_AREA_CATEGORY_ALL
@@ -216,7 +217,7 @@ if ($data) {
                 array_keys($allcat->get_areas())
             );
             $fallbackdata->cat = $allcat->get_name();
-            $fallbackresults = $candidateengine->search_page($fallbackdata, 0);
+            $fallbackresults = $candidateengine->search_page($fallbackdata, 0, !$deferfallback);
             if (!empty($fallbackresults->results)) {
                 $results = $fallbackresults;
                 $cat = $allcat;
@@ -225,12 +226,11 @@ if ($data) {
             }
         }
     }
+    $everywheredata = null;
     if (
-        empty($results->results) && !$results->hasmore && empty($results->limited) && $page === 0 && $scope !== 'all' &&
-            !$scopeonly && in_array('all', $validscopes, true)
+        empty($results->results) && !$results->hasmore && empty($results->limited) && $deferfallback
     ) {
-        // Nothing in the chosen scope, so look in Search everything, as the Typesense Pro dropdown does. A search that
-        // ran out of time is left alone, since a second search would only make the page slower.
+        // Nothing matched strictly in the chosen scope, so check Search everything strictly before relaxing terms.
         $everywhereareas = $userareaids;
         if ($cat) {
             $categoryareas = \search_typesense\user_profile_fields::filter_allowed_areas(array_keys($cat->get_areas()));
@@ -243,12 +243,31 @@ if ($data) {
             $everywheredata->areaids = $everywhereareas;
             $everywheredata->scope = 'all';
             $everywheredata->scopecourseids = course_scope::courseids('all');
-            $everywhereresults = $candidateengine->search_page($everywheredata, 0);
+            $everywhereresults = $candidateengine->search_page($everywheredata, 0, false);
             if (!empty($everywhereresults->results)) {
                 $switchedfrom = $scope;
                 $scope = 'all';
                 $data = $everywheredata;
                 $results = $everywhereresults;
+                $url->param('scope', 'all');
+            }
+        }
+    }
+    if (empty($results->results) && !$results->hasmore && empty($results->limited) && $deferfallback) {
+        // No strict match anywhere: try relaxed matching in the chosen scope first, then Search everything.
+        if (!$emptyareas) {
+            $relaxedlocal = $candidateengine->search_page($data, 0, true);
+            if (!empty($relaxedlocal->results)) {
+                $results = $relaxedlocal;
+            }
+        }
+        if (empty($results->results) && empty($results->limited) && $everywheredata !== null) {
+            $relaxedeverywhere = $candidateengine->search_page($everywheredata, 0, true);
+            if (!empty($relaxedeverywhere->results)) {
+                $switchedfrom = $scope;
+                $scope = 'all';
+                $data = $everywheredata;
+                $results = $relaxedeverywhere;
                 $url->param('scope', 'all');
             }
         }
@@ -313,6 +332,9 @@ if ($switchedfrom !== '') {
     echo $OUTPUT->notification($switchednote . ' ' . $scopeonlylink, 'notifyinfo');
 }
 if ($results) {
+    if (!empty($results->relaxed) && !empty($results->results)) {
+        echo $OUTPUT->notification(get_string('searchrelaxed', 'search_typesense'), 'notifyinfo');
+    }
     if ($results->limited) {
         echo $OUTPUT->notification(get_string('searchlimited', 'search_typesense'), 'notifyinfo');
     } else if (!$results->results && !$results->hasmore) {

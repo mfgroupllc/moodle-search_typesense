@@ -149,6 +149,130 @@ class engine extends \core_search\engine {
     }
 
     /**
+     * Whether Snowball word stemming should be enabled on indexed text fields (Typesense 28+).
+     *
+     * @return bool
+     */
+    public function is_stemming_enabled(): bool {
+        $val = $this->get_engine_config('stemming');
+        return ($val === false || $val === null || $val === '') ? true : (bool)$val;
+    }
+
+    /**
+     * Public accessor returning the target collection schema fields for CLI and diagnostics.
+     *
+     * @return array
+     */
+    public function get_target_schema_fields(): array {
+        return $this->get_schema_fields();
+    }
+
+    /**
+     * Configured maximum typo edits allowed per query token.
+     *
+     * @return int
+     */
+    protected function get_num_typos(): int {
+        $val = $this->get_engine_config('numtypos');
+        if ($val === false || $val === null || $val === '') {
+            return 2;
+        }
+        return max(0, min(2, (int)$val));
+    }
+
+    /**
+     * Configured minimum token length before Typesense allows 1 typo.
+     *
+     * @return int
+     */
+    protected function get_min_len_1typo(): int {
+        $val = $this->get_engine_config('minlen1typo');
+        if ($val === false || $val === null || $val === '') {
+            return 4;
+        }
+        return max(3, min(10, (int)$val));
+    }
+
+    /**
+     * Configured minimum token length before Typesense allows 2 typos.
+     *
+     * @return int
+     */
+    protected function get_min_len_2typo(): int {
+        $val = $this->get_engine_config('minlen2typo');
+        if ($val === false || $val === null || $val === '') {
+            return 7;
+        }
+        return max(5, min(15, (int)$val));
+    }
+
+    /**
+     * Configured typo_tokens_threshold (exact hits required before stopping typo expansion).
+     *
+     * @return int
+     */
+    protected function get_typo_tokens_threshold(): int {
+        $val = $this->get_engine_config('typotokensthreshold');
+        if ($val === false || $val === null || $val === '') {
+            return 10;
+        }
+        return max(0, min(1000, (int)$val));
+    }
+
+    /**
+     * Whether zero-result strict queries should retry with relaxed matching.
+     *
+     * @return bool
+     */
+    protected function is_relaxed_fallback_enabled(): bool {
+        $val = $this->get_engine_config('relaxedfallback');
+        return ($val === false || $val === null || $val === '') ? true : (bool)$val;
+    }
+
+    /**
+     * Configured drop_tokens_mode for relaxed multi-word fallback queries.
+     *
+     * @return string
+     */
+    protected function get_drop_tokens_mode(): string {
+        $val = (string)$this->get_engine_config('droptokensmode');
+        $allowed = ['both_sides:3', 'right_to_left', 'left_to_right'];
+        return in_array($val, $allowed, true) ? $val : 'both_sides:3';
+    }
+
+    /**
+     * Return true when the query is strictly digits (e.g., an ID number lookup).
+     *
+     * @param string $q Query text.
+     * @return bool
+     */
+    protected function is_numeric_query(string $q): bool {
+        return preg_match('/^[0-9]+$/', trim($q)) === 1;
+    }
+
+    /**
+     * Check whether a Typesense collection schema has stemming enabled on its core text fields.
+     *
+     * @param array $collectiondata Decoded GET /collections/{name} response.
+     * @return bool
+     */
+    public static function schema_has_stemming(array $collectiondata): bool {
+        $textfields = ['title' => true, 'content' => true, 'description1' => true, 'description2' => true];
+        $checked = 0;
+        foreach ($collectiondata['fields'] ?? [] as $field) {
+            $name = (string)($field['name'] ?? '');
+            if (!isset($textfields[$name])) {
+                continue;
+            }
+            $checked++;
+            if (empty($field['stem'])) {
+                return false;
+            }
+        }
+        return $checked > 0;
+    }
+
+    /**
      * Typesense schema for a Moodle search collection.
      *
      * The full Moodle document is stored (as JSON) in `docdata` so it can be
@@ -159,7 +283,8 @@ class engine extends \core_search\engine {
      */
     protected function get_schema_fields() {
         $locale = $this->get_engine_config('locale');
-        $textfield = function ($name, $optional = false) use ($locale) {
+        $stemming = $this->is_stemming_enabled();
+        $textfield = function ($name, $optional = false, $stem = true) use ($locale, $stemming) {
             $field = [
                 'name' => $name,
                 'type' => 'string',
@@ -170,6 +295,9 @@ class engine extends \core_search\engine {
             }
             if (!empty($locale)) {
                 $field['locale'] = $locale;
+            }
+            if ($stem && $stemming) {
+                $field['stem'] = true;
             }
             return $field;
         };
@@ -189,7 +317,7 @@ class engine extends \core_search\engine {
             $textfield('content'),
             $textfield('description1'),
             $textfield('description2'),
-            $textfield('useridentity', true),
+            $textfield('useridentity', true, false),
             ['name' => 'docdata', 'type' => 'string'],
         ];
         return pro_bridge::extend_schema_fields($fields);
@@ -223,12 +351,37 @@ class engine extends \core_search\engine {
         }
         $desired = $this->get_schema_fields();
         if (!$client->collection_exists($name)) {
-            $client->create_collection($name, $desired, 'modified');
+            try {
+                $client->create_collection($name, $desired, 'modified');
+            } catch (\moodle_exception $e) {
+                // Typesense < 28 rejects the 'stem' schema property; retry without it on older servers.
+                if ($e->debuginfo === 'HTTP 400' && stripos($e->getMessage(), 'stem') !== false) {
+                    debugging(
+                        'Typesense server rejected stem field property, retrying without stem: ' . $e->getMessage(),
+                        DEBUG_DEVELOPER
+                    );
+                    $fallback = array_map(static function (array $field): array {
+                        unset($field['stem']);
+                        return $field;
+                    }, $desired);
+                    $client->create_collection($name, $fallback, 'modified');
+                } else {
+                    throw $e;
+                }
+            }
+            unset_config('stemming_reindex_needed', 'search_typesense');
             $verified[$name] = true;
             return $name;
         }
         try {
             $existing = $client->get_collection($name);
+            if ($this->is_stemming_enabled() && !self::schema_has_stemming($existing)) {
+                if (get_config('search_typesense', 'stemming_reindex_needed') === false) {
+                    set_config('stemming_reindex_needed', 1, 'search_typesense');
+                }
+            } else if (self::schema_has_stemming($existing) && get_config('search_typesense', 'stemming_reindex_needed')) {
+                unset_config('stemming_reindex_needed', 'search_typesense');
+            }
             $existingnames = [];
             foreach ($existing['fields'] ?? [] as $field) {
                 if (!empty($field['name'])) {
@@ -1701,6 +1854,18 @@ class engine extends \core_search\engine {
             'per_page' => (int)$limit,
             'page'     => isset($filters->page) ? max(1, (int)$filters->page) : 1,
         ];
+        if ($q !== '*') {
+            $params['search_cutoff_ms'] = 2500;
+            if ($this->is_numeric_query((string)$q)) {
+                $params['num_typos'] = 0;
+                $params['typo_tokens_threshold'] = 0;
+            } else {
+                $params['num_typos'] = $this->get_num_typos();
+                $params['min_len_1typo'] = $this->get_min_len_1typo();
+                $params['min_len_2typo'] = $this->get_min_len_2typo();
+                $params['typo_tokens_threshold'] = $this->get_typo_tokens_threshold();
+            }
+        }
 
         // Build the filter_by expression, mirroring the access rules used by the
         // simple DB engine: restrict to the user's allowed contexts and to docs
