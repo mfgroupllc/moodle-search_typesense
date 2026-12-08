@@ -245,6 +245,21 @@ class rebuild_helper {
     }
 
     /**
+     * Check whether a rollback target is the base collection or one of its timestamped rebuilds.
+     *
+     * @param string $collectionname Proposed physical rollback target.
+     * @param string $base Base collection prefix.
+     * @return bool
+     */
+    public static function rollback_target_matches_base(string $collectionname, string $base): bool {
+        if ($base === '') {
+            return false;
+        }
+        return $collectionname === $base ||
+            preg_match('/^' . preg_quote($base, '/') . '_\d{14}$/', $collectionname) === 1;
+    }
+
+    /**
      * Find all Typesense aliases whose collection_name points to the given physical collection.
      *
      * @param array[] $aliases Alias records returned by client::list_aliases().

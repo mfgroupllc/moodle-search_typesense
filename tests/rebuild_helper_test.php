@@ -155,6 +155,11 @@ final class rebuild_helper_test extends \advanced_testcase {
             $collidedalias = true;
         }
         $this->assertTrue($collidedalias);
+
+        $this->assertTrue(rebuild_helper::rollback_target_matches_base('moodle', 'moodle'));
+        $this->assertTrue(rebuild_helper::rollback_target_matches_base('moodle_20261208010101', 'moodle'));
+        $this->assertFalse(rebuild_helper::rollback_target_matches_base('other_20261208010101', 'moodle'));
+        $this->assertFalse(rebuild_helper::rollback_target_matches_base('moodle_archive', 'moodle'));
     }
 
     /**

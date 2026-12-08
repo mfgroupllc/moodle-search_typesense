@@ -119,6 +119,13 @@ $oldphysical = $isalias ? (string)$alias['collection_name'] : $targetname;
 
 // Handle explicit rollback mode.
 if ($rollbackto !== '') {
+    $rollbackbase = (string)preg_replace('/_\d{14}$/', '', $oldphysical);
+    if (!rebuild_helper::rollback_target_matches_base($rollbackto, $rollbackbase)) {
+        cli_error("Refusing rollback target '{$rollbackto}': it does not share base collection name '{$rollbackbase}'.");
+    }
+    if ($client->get_alias($rollbackto) !== null) {
+        cli_error("Refusing rollback target '{$rollbackto}': aliases cannot be rollback targets.");
+    }
     $rbstatus = $client->get_collection_status($rollbackto);
     if (($rbstatus['status'] ?? '') !== 'ok') {
         cli_error("Rollback target '{$rollbackto}' does not exist or cannot be inspected.");
