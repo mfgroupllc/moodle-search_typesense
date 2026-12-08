@@ -234,7 +234,8 @@ final class candidate_engine_test extends \advanced_testcase {
         // Relaxed coverage gates: 2-4 word queries accept 1 match; 5+ word questions require >= half non-stopwords.
         $this->assertSame(1, $this->call('relaxed_min_tokens_matched', ['clarified guidelines']));
         $this->assertSame(1, $this->call('relaxed_min_tokens_matched', ['large dice module one']));
-        $this->assertSame(3, $this->call('relaxed_min_tokens_matched', ['where do i find my grades for week 3']));
+        $this->assertSame(2, $this->call('relaxed_min_tokens_matched', ['where do i find my grades for week 3']));
+        $this->assertSame(3, $this->call('relaxed_min_tokens_matched', ['submit written assignment grades week module']));
 
         set_config('relaxedfallback', 0, 'search_typesense');
         $this->assertFalse($this->call('should_run_relaxed_fallback', [['q' => 'clarified guidelines'], false, $started]));
@@ -310,6 +311,7 @@ final class candidate_engine_test extends \advanced_testcase {
                     'courseid' => (int)$course->id,
                     'contextid' => (int)$coursecontext->id,
                     'owneruserid' => 0,
+                    'modified' => 1700000000,
                     'title' => $title,
                     'docdata' => json_encode($docdata),
                 ],
