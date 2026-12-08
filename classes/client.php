@@ -451,6 +451,21 @@ class client {
     }
 
     /**
+     * List all collection aliases defined on the Typesense server.
+     *
+     * @return array[] List of alias definitions containing 'name' and 'collection_name'.
+     * @throws \moodle_exception On connection or authorization failure.
+     */
+    public function list_aliases(): array {
+        $response = $this->request('get', '/aliases');
+        $decoded = json_decode($response, true);
+        if (!is_array($decoded) || !isset($decoded['aliases']) || !is_array($decoded['aliases'])) {
+            return [];
+        }
+        return $decoded['aliases'];
+    }
+
+    /**
      * Stream all documents from a collection to a local NDJSON file without buffering in memory.
      *
      * @param string $collection Source collection name.

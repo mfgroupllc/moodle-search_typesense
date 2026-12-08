@@ -1824,20 +1824,25 @@ class engine extends \core_search\engine {
             $client->delete_by_filter($collection, 'areaid:"' . str_replace('"', '', $areaid) . '"');
             return;
         }
-        // Resolve alias target when the configured name is a collection alias, preserving synonym/curation sets.
+        // Resolve alias target when the configured name is a collection alias; abort on non-404 inspection errors.
         $physical = $collection;
         $isalias = false;
-        try {
-            $alias = $client->get_alias($collection);
-            if ($alias !== null && !empty($alias['collection_name'])) {
-                $physical = (string)$alias['collection_name'];
-                $isalias = true;
+        $alias = $client->get_alias($collection);
+        if ($alias !== null) {
+            if (empty($alias['collection_name'])) {
+                throw new \moodle_exception(
+                    'typesense:servererror',
+                    'search_typesense',
+                    '',
+                    "Alias '{$collection}' has no target collection_name"
+                );
             }
-        } catch (\Throwable $e) {
-            unset($e);
+            $physical = (string)$alias['collection_name'];
+            $isalias = true;
         }
 
         $extra = [];
+        $physicalexists = true;
         try {
             $oldinfo = $client->get_collection($physical);
             if (!empty($oldinfo['synonym_sets']) && is_array($oldinfo['synonym_sets'])) {
@@ -1846,14 +1851,22 @@ class engine extends \core_search\engine {
             if (!empty($oldinfo['curation_sets']) && is_array($oldinfo['curation_sets'])) {
                 $extra['curation_sets'] = $oldinfo['curation_sets'];
             }
-        } catch (\Throwable $e) {
-            unset($e);
+        } catch (\moodle_exception $e) {
+            if ($e->debuginfo === 'HTTP 404') {
+                $physicalexists = false;
+            } else {
+                throw $e;
+            }
         }
 
-        try {
-            $client->delete_collection($physical);
-        } catch (\moodle_exception $e) {
-            unset($e);
+        if ($physicalexists) {
+            try {
+                $client->delete_collection($physical);
+            } catch (\moodle_exception $e) {
+                if ($e->debuginfo !== 'HTTP 404') {
+                    throw $e;
+                }
+            }
         }
 
         $desired = $this->get_schema_fields();
