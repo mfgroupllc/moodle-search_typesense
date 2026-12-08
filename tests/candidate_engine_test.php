@@ -145,7 +145,7 @@ final class candidate_engine_test extends \advanced_testcase {
 
     /**
      * Strict candidate_params() keeps drop_tokens_threshold=0, sets typo defaults, bounds max_candidates,
-     * and forces exact matching for numeric ID queries.
+     * disables typos on numeric/alphanumeric tokens, and forces exact matching for numeric ID queries.
      *
      * @return void
      */
@@ -153,15 +153,23 @@ final class candidate_engine_test extends \advanced_testcase {
         $this->resetAfterTest();
         $this->setAdminUser();
 
-        // Multi-word query: drop_tokens_threshold=0, typo defaults, no max_candidates=200 explosion.
+        // Multi-word query: drop_tokens_threshold=0, strict typo_tokens_threshold=1, no max_candidates=200 explosion.
         $multi = $this->call('candidate_params', [(object)['q' => 'clarified guidelines'], null, ['mod_page-activity']]);
         $this->assertSame(0, $multi['drop_tokens_threshold']);
         $this->assertSame(2, $multi['num_typos']);
         $this->assertSame(4, $multi['min_len_1typo']);
         $this->assertSame(7, $multi['min_len_2typo']);
-        $this->assertSame(10, $multi['typo_tokens_threshold']);
+        $this->assertSame(1, $multi['typo_tokens_threshold']);
         $this->assertSame(2500, $multi['search_cutoff_ms']);
+        $this->assertFalse($multi['enable_typos_for_numerical_tokens']);
+        $this->assertFalse($multi['enable_typos_for_alpha_numerical_tokens']);
         $this->assertArrayNotHasKey('max_candidates', $multi);
+
+        // Course-code + term query disables numerical/alphanumeric typos so ce130 2611 stays exact.
+        $coursecode = $this->call('candidate_params', [(object)['q' => 'ce130 2611'], null, ['core_course-course']]);
+        $this->assertFalse($coursecode['enable_typos_for_numerical_tokens']);
+        $this->assertFalse($coursecode['enable_typos_for_alpha_numerical_tokens']);
+        $this->assertSame(1, $coursecode['typo_tokens_threshold']);
 
         // Single-word query keeps a small max_candidates=16 for short course-code prefix matching.
         $single = $this->call('candidate_params', [(object)['q' => 'CU10'], null, ['mod_page-activity']]);
@@ -187,7 +195,7 @@ final class candidate_engine_test extends \advanced_testcase {
     }
 
     /**
-     * Relaxed fallback parameters and eligibility gates respect settings, numeric queries, and budgets.
+     * Relaxed fallback parameters, eligibility gates, and long-query minimum token-coverage rules.
      *
      * @return void
      */
@@ -195,28 +203,46 @@ final class candidate_engine_test extends \advanced_testcase {
         $this->resetAfterTest();
         $started = microtime(true);
 
-        $base = ['q' => 'clarified guidelines', 'drop_tokens_threshold' => 0, 'typo_tokens_threshold' => 10, 'page' => 2];
+        $base = ['q' => 'clarified guidelines', 'drop_tokens_threshold' => 0, 'typo_tokens_threshold' => 1, 'page' => 2];
         $relaxed = $this->call('relaxed_params', [$base, $started]);
         $this->assertSame(1, $relaxed['drop_tokens_threshold']);
         $this->assertSame('both_sides:3', $relaxed['drop_tokens_mode']);
         $this->assertSame(100, $relaxed['typo_tokens_threshold']);
+        $this->assertFalse($relaxed['enable_typos_for_numerical_tokens']);
+        $this->assertFalse($relaxed['enable_typos_for_alpha_numerical_tokens']);
         $this->assertArrayNotHasKey('page', $relaxed);
         $this->assertGreaterThanOrEqual(250, $relaxed['search_cutoff_ms']);
         $this->assertLessThanOrEqual(2000, $relaxed['search_cutoff_ms']);
 
-        // Eligibility checks.
+        // Only multi-word, non-numeric, relevance-sorted queries run relaxed fallback; single-word and numeric skip.
         $this->assertTrue($this->call('should_run_relaxed_fallback', [['q' => 'clarified guidelines'], false, $started]));
-        $this->assertTrue($this->call('should_run_relaxed_fallback', [['q' => 'assignment'], false, $started]));
+        $this->assertFalse($this->call('should_run_relaxed_fallback', [['q' => 'assignment'], false, $started]));
         $this->assertFalse($this->call('should_run_relaxed_fallback', [['q' => '9999'], false, $started]));
         $this->assertFalse($this->call('should_run_relaxed_fallback', [['q' => '*'], false, $started]));
         $this->assertFalse($this->call('should_run_relaxed_fallback', [['q' => 'clarified guidelines'], true, $started]));
+        $this->assertFalse($this->call(
+            'should_run_relaxed_fallback',
+            [['q' => 'clarified guidelines', 'sort_by' => 'modified:desc'], false, $started]
+        ));
+
+        $engine = new candidate_engine();
+        $this->assertTrue($engine->can_relax_query((object)['q' => 'clarified guidelines']));
+        $this->assertFalse($engine->can_relax_query((object)['q' => 'assignment']));
+        $this->assertFalse($engine->can_relax_query((object)['q' => '9999']));
+        $this->assertFalse($engine->can_relax_query((object)['q' => 'clarified guidelines', 'order' => 'datedesc']));
+
+        // Relaxed coverage gates: 2-4 word queries accept 1 match; 5+ word questions require >= half non-stopwords.
+        $this->assertSame(1, $this->call('relaxed_min_tokens_matched', ['clarified guidelines']));
+        $this->assertSame(1, $this->call('relaxed_min_tokens_matched', ['large dice module one']));
+        $this->assertSame(3, $this->call('relaxed_min_tokens_matched', ['where do i find my grades for week 3']));
 
         set_config('relaxedfallback', 0, 'search_typesense');
         $this->assertFalse($this->call('should_run_relaxed_fallback', [['q' => 'clarified guidelines'], false, $started]));
+        $this->assertFalse($engine->can_relax_query((object)['q' => 'clarified guidelines']));
     }
 
     /**
-     * Collection schema enables Snowball stemming on content text fields by default and detects it on live schemas.
+     * Collection schema enables Snowball stemming on content text fields by default and detects server support.
      *
      * @return void
      */
@@ -237,6 +263,9 @@ final class candidate_engine_test extends \advanced_testcase {
             ['name' => 'title', 'type' => 'string', 'stem' => false],
             ['name' => 'content', 'type' => 'string'],
         ]]));
+        $this->assertTrue(engine::server_supports_stemming('30.2'));
+        $this->assertTrue(engine::server_supports_stemming('28.0'));
+        $this->assertFalse(engine::server_supports_stemming('27.1'));
 
         set_config('stemming', 0, 'search_typesense');
         $nostem = array_column($this->call('get_schema_fields', []), null, 'name');
@@ -244,11 +273,14 @@ final class candidate_engine_test extends \advanced_testcase {
     }
 
     /**
-     * search_page() keeps strict all-words matching when hits exist and runs relaxed fallback only on zero results.
+     * search_page() keeps strict matching when hits exist, supports relaxed-only mode without re-running strict,
+     * honors shared deadlines, skips numeric/single-word fallback, and filters low-coverage relaxed hits.
      *
      * @return void
      */
     public function test_search_page_relaxed_fallback_behavior(): void {
+        global $CFG;
+        require_once($CFG->dirroot . '/search/engine/typesense/tests/fixtures/mock_search_area.php');
         $this->resetAfterTest();
         $this->setAdminUser();
         set_config('host', 'typesense.test', 'search_typesense');
@@ -258,7 +290,7 @@ final class candidate_engine_test extends \advanced_testcase {
         $course = $this->getDataGenerator()->create_course();
         $coursecontext = \context_course::instance($course->id);
 
-        $makerecord = static function (string $id, string $title) use ($course, $coursecontext): array {
+        $makerecord = static function (string $id, string $title, ?int $tokensmatched = null) use ($course, $coursecontext): array {
             $docdata = [
                 'id' => $id,
                 'areaid' => 'mod_page-activity',
@@ -271,7 +303,7 @@ final class candidate_engine_test extends \advanced_testcase {
                 'modified' => 1700000000,
                 'type' => \core_search\manager::TYPE_TEXT,
             ];
-            return [
+            $hit = [
                 'document' => [
                     'id' => $id,
                     'areaid' => 'mod_page-activity',
@@ -282,6 +314,10 @@ final class candidate_engine_test extends \advanced_testcase {
                     'docdata' => json_encode($docdata),
                 ],
             ];
+            if ($tokensmatched !== null) {
+                $hit['text_match_info'] = ['tokens_matched' => $tokensmatched];
+            }
+            return $hit;
         };
 
         $stubclient = new class ('typesense.test', 8108, 'http', 'test-key', true) extends client {
@@ -305,65 +341,7 @@ final class candidate_engine_test extends \advanced_testcase {
             }
         };
 
-        $stubarea = new class extends \core_search\base {
-            /** @var string Component name. */
-            protected $componentname = 'mod_page';
-
-            /** @var string Area name. */
-            protected $areaname = 'activity';
-
-            /**
-             * Grant access to test items.
-             *
-             * @param int $id Item ID.
-             * @return int
-             */
-            public function check_access($id) {
-                return \core_search\manager::ACCESS_GRANTED;
-            }
-
-            /**
-             * Return dummy document URL.
-             *
-             * @param \core_search\document $doc Document.
-             * @return \moodle_url
-             */
-            public function get_doc_url(\core_search\document $doc) {
-                return new \moodle_url('/mod/page/view.php', ['id' => 1]);
-            }
-
-            /**
-             * Return dummy context URL.
-             *
-             * @param \core_search\document $doc Document.
-             * @return \moodle_url
-             */
-            public function get_context_url(\core_search\document $doc) {
-                return new \moodle_url('/mod/page/view.php', ['id' => 1]);
-            }
-
-            /**
-             * Unused stub for recordset.
-             *
-             * @param int $modifiedfrom Timestamp.
-             * @param \context|null $context Optional context.
-             * @return \moodle_recordset|null
-             */
-            public function get_document_recordset($modifiedfrom = 0, ?\context $context = null) {
-                return null;
-            }
-
-            /**
-             * Unused stub for document building.
-             *
-             * @param \stdClass $record Record.
-             * @param array $options Options.
-             * @return \core_search\document|false
-             */
-            public function get_document($record, $options = []) {
-                return false;
-            }
-        };
+        $stubarea = new \search_typesense\search\mock_search_area();
 
         $engine = new class ($stubclient, $stubarea) extends candidate_engine {
             /** @var client */
@@ -438,7 +416,7 @@ final class candidate_engine_test extends \advanced_testcase {
         $stubclient->calls = [];
         $stubclient->responsesbydrop = [
             0 => ['hits' => [], 'found' => 0],
-            1 => ['hits' => [$makerecord('mod_page-activity-103', 'Clarifying Guidelines')], 'found' => 1],
+            1 => ['hits' => [$makerecord('mod_page-activity-103', 'Connecting Guidelines')], 'found' => 1],
         ];
         $res2 = $engine->search_page($filters, 0);
         $this->assertCount(1, $res2->results);
@@ -448,21 +426,55 @@ final class candidate_engine_test extends \advanced_testcase {
         $this->assertSame(1, $stubclient->calls[1]['drop_tokens_threshold']);
         $this->assertSame('both_sides:3', $stubclient->calls[1]['drop_tokens_mode']);
 
-        // Case 3: Deferred fallback (allowfallback=false) does NOT run second pass.
+        // Case 3: Relaxed-only mode runs ONLY the single relaxed call without repeating strict pass.
         $stubclient->calls = [];
-        $res3 = $engine->search_page($filters, 0, false);
-        $this->assertCount(0, $res3->results);
-        $this->assertFalse($res3->relaxed);
+        $res3 = $engine->search_page($filters, 0, true, null, true);
+        $this->assertCount(1, $res3->results);
+        $this->assertTrue($res3->relaxed);
         $this->assertCount(1, $stubclient->calls);
+        $this->assertSame(1, $stubclient->calls[0]['drop_tokens_threshold']);
 
-        // Case 4: Numeric lookup returns 0 hits -> stays strictly exact, no relaxed fallback.
+        // Case 4: Expired shared deadline prevents backend calls and marks limited=true.
         $stubclient->calls = [];
+        $res4 = $engine->search_page($filters, 0, true, microtime(true) - 1.0, false);
+        $this->assertCount(0, $res4->results);
+        $this->assertTrue($res4->limited);
+        $this->assertCount(0, $stubclient->calls);
+
+        // Case 5: Numeric and single-word misses stay strictly exact (1 call only, no fallback).
+        $stubclient->calls = [];
+        $stubclient->responsesbydrop = [0 => ['hits' => [], 'found' => 0], 1 => ['hits' => [], 'found' => 0]];
         $numfilters = clone $filters;
         $numfilters->q = '9999';
-        $res4 = $engine->search_page($numfilters, 0);
-        $this->assertCount(0, $res4->results);
-        $this->assertFalse($res4->relaxed);
+        $res5 = $engine->search_page($numfilters, 0);
+        $this->assertCount(0, $res5->results);
+        $this->assertFalse($res5->relaxed);
         $this->assertCount(1, $stubclient->calls);
         $this->assertSame(0, $stubclient->calls[0]['num_typos']);
+
+        $stubclient->calls = [];
+        $singlefilters = clone $filters;
+        $singlefilters->q = 'singlewordmiss';
+        $res6 = $engine->search_page($singlefilters, 0);
+        $this->assertCount(0, $res6->results);
+        $this->assertCount(1, $stubclient->calls);
+
+        // Case 6: Long 5+ word relaxed query filters out low tokens_matched noise hits.
+        $stubclient->calls = [];
+        $longfilters = clone $filters;
+        $longfilters->q = 'where do i find my grades for week 3';
+        $stubclient->responsesbydrop = [
+            0 => ['hits' => [], 'found' => 0],
+            1 => [
+                'hits' => [
+                    $makerecord('mod_page-activity-104', 'Unrelated Week Noise', 1),
+                    $makerecord('mod_page-activity-105', 'Week 3 Grades Guide', 3),
+                ],
+                'found' => 2,
+            ],
+        ];
+        $res7 = $engine->search_page($longfilters, 0);
+        $this->assertCount(1, $res7->results);
+        $this->assertSame('Week 3 Grades Guide', $res7->results[0]->get('title'));
     }
 }
