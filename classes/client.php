@@ -355,16 +355,32 @@ class client {
      * List collection names.
      *
      * @return array
+     * @throws \moodle_exception On connection or invalid response.
      */
     public function list_collections() {
         $response = $this->request('get', '/collections');
         $decoded = json_decode($response, true);
         if (!is_array($decoded)) {
-            return [];
+            throw new \moodle_exception(
+                'typesense:servererror',
+                'search_typesense',
+                '',
+                'Invalid collection list response.',
+                'Invalid collection list response.'
+            );
         }
         $names = [];
         foreach ($decoded as $coll) {
-            $names[] = $coll['name'];
+            if (!is_array($coll) || empty($coll['name'])) {
+                throw new \moodle_exception(
+                    'typesense:servererror',
+                    'search_typesense',
+                    '',
+                    'Invalid collection entry.',
+                    'Invalid collection entry.'
+                );
+            }
+            $names[] = (string)$coll['name'];
         }
         return $names;
     }
@@ -377,7 +393,7 @@ class client {
      *
      * @param string $name Collection name.
      * @return bool
-     * @throws \moodle_exception On connection or authorization errors other than 404.
+     * @throws \moodle_exception On connection/authorization errors other than 404 or invalid responses.
      */
     public function collection_exists($name) {
         try {
@@ -415,14 +431,14 @@ class client {
      *
      * @param string $name Alias name.
      * @return array|null
-     * @throws \moodle_exception On connection or authorization errors other than 404.
+     * @throws \moodle_exception On connection/authorization errors other than 404 or invalid responses.
      */
     public function get_alias(string $name): ?array {
         $raw = $this->request_raw('get', '/aliases/' . rawurlencode($name));
         if ($raw['http_code'] === 404) {
             return null;
         }
-        if ($raw['http_code'] >= 400 || $raw['http_code'] === 0) {
+        if ($raw['http_code'] < 200 || $raw['http_code'] >= 300) {
             $err = $raw['error'] !== '' ? $raw['error'] : $this->extract_error_message($raw['body']);
             throw new \moodle_exception(
                 'typesense:servererror',
@@ -433,7 +449,16 @@ class client {
             );
         }
         $decoded = json_decode($raw['body'], true);
-        return is_array($decoded) ? $decoded : null;
+        if (!is_array($decoded) || empty($decoded['collection_name'])) {
+            throw new \moodle_exception(
+                'typesense:servererror',
+                'search_typesense',
+                '',
+                'Invalid alias response from Typesense.',
+                'HTTP ' . $raw['http_code']
+            );
+        }
+        return $decoded;
     }
 
     /**
@@ -454,13 +479,30 @@ class client {
      * List all collection aliases defined on the Typesense server.
      *
      * @return array[] List of alias definitions containing 'name' and 'collection_name'.
-     * @throws \moodle_exception On connection or authorization failure.
+     * @throws \moodle_exception On connection, authorization, or invalid response.
      */
     public function list_aliases(): array {
         $response = $this->request('get', '/aliases');
         $decoded = json_decode($response, true);
         if (!is_array($decoded) || !isset($decoded['aliases']) || !is_array($decoded['aliases'])) {
-            return [];
+            throw new \moodle_exception(
+                'typesense:servererror',
+                'search_typesense',
+                '',
+                'Invalid alias list response from Typesense.',
+                'Invalid alias list response from Typesense.'
+            );
+        }
+        foreach ($decoded['aliases'] as $alias) {
+            if (!is_array($alias) || empty($alias['name']) || empty($alias['collection_name'])) {
+                throw new \moodle_exception(
+                    'typesense:servererror',
+                    'search_typesense',
+                    '',
+                    'Invalid alias entry in Typesense alias list.',
+                    'Invalid alias entry in Typesense alias list.'
+                );
+            }
         }
         return $decoded['aliases'];
     }

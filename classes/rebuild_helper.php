@@ -205,33 +205,75 @@ class rebuild_helper {
     /**
      * Derive a collision-free new alias name when switching from a physical collection without deleting it first.
      *
+     * Throws InvalidArgumentException when an explicit --alias-name collides with an existing collection or alias.
+     *
      * @param string $base Base collection prefix.
      * @param string[] $allcollections Existing physical collection names in Typesense.
      * @param string|null $requested Optional explicit alias name.
+     * @param array $existingaliases Existing alias names or alias definition arrays from list_aliases().
      * @return string
+     * @throws \InvalidArgumentException When the requested explicit alias name already exists.
      */
-    public static function derive_new_alias_name(string $base, array $allcollections, ?string $requested = null): string {
-        $existing = array_fill_keys($allcollections, true);
+    public static function derive_new_alias_name(
+        string $base,
+        array $allcollections,
+        ?string $requested = null,
+        array $existingaliases = []
+    ): string {
+        $taken = array_fill_keys(array_map('strval', $allcollections), true);
+        foreach ($existingaliases as $alias) {
+            $name = is_array($alias) ? (string)($alias['name'] ?? '') : (string)$alias;
+            if ($name !== '') {
+                $taken[$name] = true;
+            }
+        }
         if ($requested !== null && trim($requested) !== '') {
             $candidate = trim($requested);
-            if (!isset($existing[$candidate])) {
-                return $candidate;
+            if (isset($taken[$candidate])) {
+                throw new \InvalidArgumentException(
+                    "Requested alias name '{$candidate}' collides with an existing collection or alias."
+                );
             }
+            return $candidate;
         }
         $candidate = $base . '_live';
         $suffix = 2;
-        while (isset($existing[$candidate])) {
+        while (isset($taken[$candidate])) {
             $candidate = $base . '_live_' . $suffix++;
         }
         return $candidate;
     }
 
     /**
-     * Check whether Moodle background search indexing or fast area re-indexing is currently enabled/active.
+     * Find all Typesense aliases whose collection_name points to the given physical collection.
+     *
+     * @param array[] $aliases Alias records returned by client::list_aliases().
+     * @param string $collectionname Target physical collection name.
+     * @return string[] Sorted alias names referencing $collectionname.
+     */
+    public static function find_aliases_targeting(array $aliases, string $collectionname): array {
+        $matches = [];
+        foreach ($aliases as $alias) {
+            if (!is_array($alias)) {
+                continue;
+            }
+            $name = (string)($alias['name'] ?? '');
+            $target = (string)($alias['collection_name'] ?? '');
+            if ($name !== '' && $target === $collectionname) {
+                $matches[] = $name;
+            }
+        }
+        sort($matches);
+        return array_values(array_unique($matches));
+    }
+
+    /**
+     * Check whether Moodle background indexing, area re-indexing, or Pro embedding tasks are active/queued.
      *
      * @return array{active:bool, reasons:string[]}
      */
     public static function check_indexing_active(): array {
+        global $DB;
         $reasons = [];
         try {
             $task = \core\task\manager::get_scheduled_task(\core\task\search_index_task::class);
@@ -239,7 +281,7 @@ class rebuild_helper {
                 $reasons[] = 'Scheduled task \\core\\task\\search_index_task is enabled';
             }
         } catch (\Throwable $e) {
-            unset($e);
+            $reasons[] = 'Unable to verify the scheduled search indexing task: ' . $e->getMessage();
         }
         $queued = engine::get_queued_reindex_tasks();
         if (!empty($queued)) {
@@ -248,6 +290,27 @@ class rebuild_helper {
         $activearea = (string)get_config('search_typesense', 'active_reindex_area');
         if ($activearea !== '') {
             $reasons[] = "active_reindex_area is '{$activearea}'";
+        }
+        try {
+            $proclasses = [
+                '\\local_typesensepro\\task\\generate_embeddings_adhoc_task',
+                'local_typesensepro\\task\\generate_embeddings_adhoc_task',
+            ];
+            $procount = (int)$DB->count_records_select(
+                'task_adhoc',
+                'classname IN (?, ?)',
+                $proclasses
+            );
+            if ($procount > 0) {
+                $reasons[] = "{$procount} local_typesensepro generate_embeddings_adhoc_task item(s) queued or running";
+            }
+        } catch (\Throwable $e) {
+            $reasons[] = 'Unable to verify queued local_typesensepro embedding tasks: ' . $e->getMessage();
+        }
+        foreach (pro_bridge::get_active_indexing_reasons() as $proreason) {
+            if (!in_array($proreason, $reasons, true)) {
+                $reasons[] = $proreason;
+            }
         }
         return [
             'active' => !empty($reasons),

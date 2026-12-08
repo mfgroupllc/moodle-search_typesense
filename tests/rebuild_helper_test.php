@@ -120,5 +120,74 @@ final class rebuild_helper_test extends \advanced_testcase {
 
         $this->assertSame('moodle_live', rebuild_helper::derive_new_alias_name('moodle', ['moodle']));
         $this->assertSame('moodle_live_2', rebuild_helper::derive_new_alias_name('moodle', ['moodle', 'moodle_live']));
+        $this->assertSame(
+            'moodle_live_3',
+            rebuild_helper::derive_new_alias_name(
+                'moodle',
+                ['moodle', 'moodle_live'],
+                null,
+                [['name' => 'moodle_live_2', 'collection_name' => 'moodle_20261208010101']]
+            )
+        );
+        $this->assertSame(
+            'custom_alias',
+            rebuild_helper::derive_new_alias_name('moodle', ['moodle'], 'custom_alias', [])
+        );
+
+        // Explicit alias name collisions against collections or existing aliases throw instead of falling back silently.
+        $collidedcoll = false;
+        try {
+            rebuild_helper::derive_new_alias_name('moodle', ['moodle', 'taken_coll'], 'taken_coll');
+        } catch (\InvalidArgumentException $e) {
+            $collidedcoll = true;
+        }
+        $this->assertTrue($collidedcoll);
+
+        $collidedalias = false;
+        try {
+            rebuild_helper::derive_new_alias_name(
+                'moodle',
+                ['moodle'],
+                'existing_alias',
+                [['name' => 'existing_alias', 'collection_name' => 'moodle']]
+            );
+        } catch (\InvalidArgumentException $e) {
+            $collidedalias = true;
+        }
+        $this->assertTrue($collidedalias);
+    }
+
+    /**
+     * Alias target lookup detects aliases pointing to a physical collection and task check detects Pro embedding queue.
+     *
+     * @return void
+     */
+    public function test_find_aliases_targeting_and_pro_task_guard(): void {
+        global $DB;
+        $this->resetAfterTest();
+
+        $aliases = [
+            ['name' => 'moodle_live', 'collection_name' => 'moodle_20261208010101'],
+            ['name' => 'moodle_alt', 'collection_name' => 'moodle_20261208010101'],
+            ['name' => 'other_live', 'collection_name' => 'other'],
+        ];
+        $this->assertSame(
+            ['moodle_alt', 'moodle_live'],
+            rebuild_helper::find_aliases_targeting($aliases, 'moodle_20261208010101')
+        );
+        $this->assertSame([], rebuild_helper::find_aliases_targeting($aliases, 'unused_collection'));
+
+        $DB->insert_record('task_adhoc', (object)[
+            'component' => 'local_typesensepro',
+            'classname' => '\\local_typesensepro\\task\\generate_embeddings_adhoc_task',
+            'nextruntime' => time(),
+            'faildelay' => 0,
+            'customdata' => '{}',
+            'timecreated' => time(),
+        ]);
+        $status = rebuild_helper::check_indexing_active();
+        $this->assertTrue($status['active']);
+        $joined = implode(' | ', $status['reasons']);
+        $this->assertStringContainsString('generate_embeddings_adhoc_task', $joined);
     }
 }

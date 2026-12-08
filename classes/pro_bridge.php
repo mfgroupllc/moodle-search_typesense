@@ -243,4 +243,20 @@ class pro_bridge {
         }
         return true;
     }
+
+    /**
+     * Allow local_typesensepro to report active background tasks (such as embedding generation) during rebuild checks.
+     *
+     * @return string[] Human-readable active-indexing reasons.
+     */
+    public static function get_active_indexing_reasons(): array {
+        $class = self::PRO_CLASS;
+        if (self::is_active() && method_exists($class, 'get_active_indexing_reasons')) {
+            $reasons = $class::get_active_indexing_reasons();
+            if (is_array($reasons)) {
+                return array_values(array_filter(array_map('strval', $reasons)));
+            }
+        }
+        return [];
+    }
 }

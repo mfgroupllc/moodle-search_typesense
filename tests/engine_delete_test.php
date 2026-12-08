@@ -245,6 +245,87 @@ final class engine_delete_test extends \advanced_testcase {
     }
 
     /**
+     * Malformed successful alias responses abort before the engine can treat the configured name as physical.
+     *
+     * @return void
+     */
+    public function test_delete_aborts_when_alias_response_is_malformed(): void {
+        $this->resetAfterTest();
+
+        $stub = new class ('typesense.test', 8108, 'http', 'test-key', true) extends client {
+            /**
+             * Return an invalid JSON body with a successful HTTP status.
+             *
+             * @param string $method HTTP method.
+             * @param string $path Request path.
+             * @param mixed $body Request body.
+             * @param array $query Query parameters.
+             * @param int|null $timeout Request timeout.
+             * @return array
+             */
+            protected function request_raw(
+                string $method,
+                string $path,
+                $body = null,
+                array $query = [],
+                ?int $timeout = null
+            ): array {
+                return ['http_code' => 200, 'body' => 'not-json', 'error' => '', 'latency_ms' => 0.0];
+            }
+        };
+
+        $eng = $this->make_engine($stub, 'moodle_live');
+        try {
+            $eng->delete(null);
+            $this->fail('Malformed alias response should abort full-index deletion.');
+        } catch (\moodle_exception $e) {
+            $this->assertSame('HTTP 200', $e->debuginfo);
+        }
+    }
+
+    /**
+     * Malformed collection and alias listings throw instead of hiding possible name collisions.
+     *
+     * @return void
+     */
+    public function test_alias_and_collection_lists_reject_malformed_responses(): void {
+        $this->resetAfterTest();
+        $stub = new class ('typesense.test', 8108, 'http', 'test-key', true) extends client {
+            /** @var string */
+            public string $response = '';
+
+            /**
+             * Return a canned successful response.
+             *
+             * @param string $method HTTP method.
+             * @param string $path Request path.
+             * @param mixed $body Request body.
+             * @param array $query Query parameters.
+             * @return string
+             */
+            protected function request($method, $path, $body = null, array $query = []) {
+                return $this->response;
+            }
+        };
+
+        $stub->response = '{"aliases":[{"name":"existing_alias"}]}';
+        try {
+            $stub->list_aliases();
+            $this->fail('Alias lists with missing targets must be rejected.');
+        } catch (\moodle_exception $e) {
+            $this->assertStringContainsString('Invalid alias', $e->debuginfo);
+        }
+
+        $stub->response = 'not-json';
+        try {
+            $stub->list_collections();
+            $this->fail('Malformed collection lists must be rejected.');
+        } catch (\moodle_exception $e) {
+            $this->assertStringContainsString('Invalid collection', $e->debuginfo);
+        }
+    }
+
+    /**
      * Non-404 errors from get_collection() abort before delete so synonym sets are never silently dropped.
      *
      * @return void

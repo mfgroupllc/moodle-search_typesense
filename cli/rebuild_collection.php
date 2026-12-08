@@ -42,7 +42,9 @@ use search_typesense\server_health;
     'alias-name' => '',
     'rollback-to' => '',
     'delete-old' => '',
-    'force' => false,
+    'force-indexing' => false,
+    'force-ram' => false,
+    'force-disk' => false,
     'batch-size' => 500,
 ], [
     'h' => 'help',
@@ -78,14 +80,17 @@ Options:
                             currently active or referenced by the live alias. Never deletes
                             synonym sets.
       --batch-size=N        NDJSON import batch size when copying documents (default 500, max 2000).
-      --force               Bypass RAM, disk, or active-indexing safety guards. If used while
-                            indexing is active, document writes during export/import will not be
-                            copied and must be re-indexed since export start.
+      --force-indexing      Bypass the active-indexing guard. If used while indexing or embedding
+                            generation is active, writes during export/import will be missed and
+                            must be re-indexed since export start.
+      --force-ram           Bypass the host free-RAM (~1.5x RSS) guard after verifying capacity.
+      --force-disk          Bypass the local temp disk space guard for NDJSON export.
 
 Export file handling:
   When copying documents, the script exports plaintext NDJSON (including document content,
   messages, and user identity fields) into a temporary directory under Moodle's request temp
-  root (make_request_directory()) with 0600 permissions and deletes it automatically in finally.
+  root (make_request_directory()) with 0600 permissions. It unlinks the file on completion and
+  on errors.
 EOF;
     cli_writeln($help);
     exit(0);
@@ -96,7 +101,9 @@ $empty = !empty($options['empty']);
 $aliasoverride = trim((string)$options['alias-name']);
 $rollbackto = trim((string)$options['rollback-to']);
 $deleteold = trim((string)$options['delete-old']);
-$force = !empty($options['force']);
+$forceindexing = !empty($options['force-indexing']);
+$forceram = !empty($options['force-ram']);
+$forcedisk = !empty($options['force-disk']);
 $batchsize = max(50, min(2000, (int)$options['batch-size']));
 
 $tsengine = new engine();
@@ -149,6 +156,16 @@ if ($deleteold !== '') {
     if ($delalias !== null) {
         cli_error("Refusing to delete '{$deleteold}': it is an alias, not a physical collection.");
     }
+    try {
+        $existingaliases = $client->list_aliases();
+    } catch (\Throwable $e) {
+        cli_error('Unable to inspect aliases before deletion: ' . $e->getMessage());
+    }
+    $targeting = rebuild_helper::find_aliases_targeting($existingaliases, $deleteold);
+    if ($targeting) {
+        cli_error("Refusing to delete '{$deleteold}' because alias(es) "
+            . implode(', ', $targeting) . ' currently target it.');
+    }
     $delstatus = $client->get_collection_status($deleteold);
     if (($delstatus['status'] ?? '') === 'notfound') {
         cli_writeln("Collection '{$deleteold}' does not exist.");
@@ -177,7 +194,7 @@ cli_writeln('Typesense endpoint: ' . $tsengine->get_endpoint_display()
 $supportsstem = engine::server_supports_stemming($tsversion);
 if ($tsengine->is_stemming_enabled() && !$supportsstem) {
     $msg = "Typesense {$tsversion} is older than 28.0 and does not support field stemming.";
-    if ($execute && !$force) {
+    if ($execute) {
         cli_error($msg . ' Upgrade Typesense to 28+ or disable search_typesense/stemming before rebuilding.');
     }
     cli_problem('Warning: ' . $msg);
@@ -208,10 +225,23 @@ if ($curationsets) {
 }
 
 $allcollections = [];
+$collectionslisted = false;
 try {
     $allcollections = $client->list_collections();
+    $collectionslisted = true;
 } catch (\Throwable $e) {
     cli_problem('Note: unable to list all collections (' . $e->getMessage() . ').');
+}
+$allaliases = [];
+$aliaseslisted = false;
+try {
+    $allaliases = $client->list_aliases();
+    $aliaseslisted = true;
+} catch (\Throwable $e) {
+    cli_problem('Note: unable to list all aliases (' . $e->getMessage() . ').');
+}
+if (!$empty && !$isalias && (!$collectionslisted || !$aliaseslisted) && $execute) {
+    cli_error('Unable to verify existing collection and alias names; refusing a physical-collection alias cutover.');
 }
 
 $base = preg_replace('/_\d{14}$/', '', $oldphysical);
@@ -227,10 +257,10 @@ cli_writeln('Indexing status:    ' . ($indexing['active']
     : 'paused / idle'));
 if (!$empty && $indexing['active']) {
     $idxmsg = 'Search indexing is currently active (' . implode('; ', $indexing['reasons']) . '). '
-        . 'Pause \\core\\task\\search_index_task and wait for background re-index tasks to finish before copying, '
+        . 'Pause \\core\\task\\search_index_task and wait for background re-index/embedding tasks to finish before copying, '
         . 'otherwise writes during export/import will be lost.';
-    if ($execute && !$force) {
-        cli_error($idxmsg . ' Pass --force only if you will re-index items modified since export start.');
+    if ($execute && !$forceindexing) {
+        cli_error($idxmsg . ' Pass --force-indexing only if you will re-index items modified since export start.');
     }
     cli_problem('Indexing guard: ' . $idxmsg);
 }
@@ -260,8 +290,8 @@ if (!$empty && ($metrics['status'] ?? '') === 'ok' && $ramcheck['free'] !== null
 }
 if (!$ramcheck['ok']) {
     cli_problem('RAM guard: ' . $ramcheck['reason']);
-    if ($execute && !$force) {
-        cli_error('Aborting to prevent Typesense OUT_OF_MEMORY. Pass --force only after confirming host capacity.');
+    if ($execute && !$forceram) {
+        cli_error('Aborting to prevent Typesense OUT_OF_MEMORY. Pass --force-ram only after confirming host capacity.');
     }
 }
 
@@ -279,15 +309,19 @@ if (!$empty && $olddocs > 0) {
         . '; est. needed ' . server_health::format_bytes($diskcheck['required']) . ')');
     if (!$diskcheck['ok']) {
         cli_problem('Disk guard: ' . $diskcheck['reason']);
-        if ($execute && !$force) {
-            cli_error('Aborting due to insufficient local temp disk space.');
+        if ($execute && !$forcedisk) {
+            cli_error('Aborting due to insufficient local temp disk space. Pass --force-disk only to override.');
         }
     }
 }
 
-$newalias = $isalias
-    ? $targetname
-    : rebuild_helper::derive_new_alias_name($base, $allcollections, $aliasoverride);
+try {
+    $newalias = $isalias
+        ? $targetname
+        : rebuild_helper::derive_new_alias_name($base, $allcollections, $aliasoverride, $allaliases);
+} catch (\InvalidArgumentException $e) {
+    cli_error($e->getMessage());
+}
 
 cli_writeln("Planned collection: {$newphysical}");
 cli_writeln('Planned mode:       ' . ($empty
@@ -450,6 +484,9 @@ try {
         cli_problem("Reminder: indexing was active during copy; re-index items modified since {$exportstarted}.");
     }
 } catch (\Throwable $e) {
+    if (file_exists($exportpath)) {
+        @unlink($exportpath);
+    }
     if ($created && !$cutoverdone) {
         cli_problem("Rebuild failed before cutover; cleaning up partial collection '{$newphysical}'...");
         try {
