@@ -66,7 +66,7 @@ function xmldb_search_typesense_upgrade(int $oldversion): bool {
             'numtypos' => 2,
             'minlen1typo' => 4,
             'minlen2typo' => 7,
-            'typotokensthreshold' => 10,
+            'typotokensthreshold' => 1,
             'relaxedfallback' => 1,
             'droptokensmode' => 'both_sides:3',
         ];
@@ -75,7 +75,27 @@ function xmldb_search_typesense_upgrade(int $oldversion): bool {
                 set_config($name, $default, 'search_typesense');
             }
         }
-        set_config('stemming_reindex_needed', 1, 'search_typesense');
+        $tsengine = new \search_typesense\engine();
+        if ($tsengine->is_installed()) {
+            try {
+                $client = $tsengine->create_client();
+                $debug = $client->get_debug_info();
+                $supportsstem = ($debug['status'] ?? '') === 'ok'
+                    ? \search_typesense\engine::server_supports_stemming((string)($debug['data']['version'] ?? ''))
+                    : true;
+                if ($supportsstem) {
+                    $colstatus = $client->get_collection_status($tsengine->get_configured_collection_name());
+                    if (
+                        ($colstatus['status'] ?? '') === 'ok' &&
+                        !\search_typesense\engine::schema_has_stemming($colstatus['data'] ?? [])
+                    ) {
+                        set_config('stemming_reindex_needed', 1, 'search_typesense');
+                    }
+                }
+            } catch (\Throwable $e) {
+                debugging('Typesense upgrade stemming check skipped: ' . $e->getMessage(), DEBUG_DEVELOPER);
+            }
+        }
         upgrade_plugin_savepoint(true, 2026120800, 'search', 'typesense');
     }
 

@@ -154,15 +154,31 @@ if (!empty($snapshot['unreachable'])) {
     );
 }
 if ($collection['status'] === 'ok') {
-    if ($engine->is_stemming_enabled() && empty($collection['stem_enabled'])) {
+    $supportsstem = ($debug['status'] === 'ok')
+        ? \search_typesense\engine::server_supports_stemming((string)($debug['version'] ?? ''))
+        : true;
+    if (!$supportsstem) {
+        if (get_config('search_typesense', 'stemming_reindex_needed')) {
+            unset_config('stemming_reindex_needed', 'search_typesense');
+        }
+    } else if ($engine->is_stemming_enabled() && empty($collection['stem_enabled'])) {
         if (get_config('search_typesense', 'stemming_reindex_needed') === false) {
             set_config('stemming_reindex_needed', 1, 'search_typesense');
         }
         $noticeargs = (object)[
-            'reindexurl' => (new moodle_url('/search/engine/typesense/reindex_areas.php'))->out(false),
+            'searchareasurl' => (new moodle_url('/admin/searchareas.php'))->out(false),
             'healthurl' => $refreshurl->out(false),
         ];
         echo $OUTPUT->notification(get_string('stemming_reindex_notice', 'search_typesense', $noticeargs), 'warning');
+    } else if (!$engine->is_stemming_enabled() && !empty($collection['stem_enabled'])) {
+        $noticeargs = (object)[
+            'searchareasurl' => (new moodle_url('/admin/searchareas.php'))->out(false),
+            'healthurl' => $refreshurl->out(false),
+        ];
+        echo $OUTPUT->notification(
+            get_string('stemming_disabled_still_active_notice', 'search_typesense', $noticeargs),
+            'info'
+        );
     } else if (!empty($collection['stem_enabled']) && get_config('search_typesense', 'stemming_reindex_needed')) {
         unset_config('stemming_reindex_needed', 'search_typesense');
     }

@@ -463,6 +463,7 @@ class client {
         if ($fp === false) {
             throw new \moodle_exception('typesense:servererror', 'search_typesense', '', 'Unable to open export file');
         }
+        @chmod($filepath, 0600);
         $streamcurl = new \curl(['ignoresecurity' => true]);
         $streamcurl->setHeader('X-TYPESENSE-API-KEY: ' . $this->apikey);
         $opts = [

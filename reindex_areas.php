@@ -291,23 +291,39 @@ if ($missingcontexts > 0) {
     );
 }
 
-// Warn if stemming is enabled in settings but the live collection schema was indexed without it.
-if ($tsengine->is_installed() && $tsengine->is_stemming_enabled()) {
+// Check live collection stemming alignment (skipped on Typesense < 28).
+if ($tsengine->is_installed()) {
     try {
-        $colstatus = $tsengine->create_client()->get_collection_status($tsengine->get_configured_collection_name());
-        if (($colstatus['status'] ?? '') === 'ok') {
-            $hasstem = engine::schema_has_stemming($colstatus['data'] ?? []);
-            if (!$hasstem) {
+        $tsclient = $tsengine->create_client();
+        $debuginfo = $tsclient->get_debug_info();
+        $supportsstem = ($debuginfo['status'] ?? '') === 'ok'
+            ? engine::server_supports_stemming((string)($debuginfo['data']['version'] ?? ''))
+            : true;
+        if (!$supportsstem) {
+            if (get_config('search_typesense', 'stemming_reindex_needed')) {
+                unset_config('stemming_reindex_needed', 'search_typesense');
+            }
+        } else {
+            $colstatus = $tsclient->get_collection_status($tsengine->get_configured_collection_name());
+            if (($colstatus['status'] ?? '') === 'ok') {
+                $hasstem = engine::schema_has_stemming($colstatus['data'] ?? []);
                 $noticeargs = (object)[
-                    'reindexurl' => $pageurl->out(false),
+                    'searchareasurl' => (new moodle_url('/admin/searchareas.php'))->out(false),
                     'healthurl' => (new moodle_url('/search/engine/typesense/health.php'))->out(false),
                 ];
-                echo $OUTPUT->notification(
-                    get_string('stemming_reindex_notice', 'search_typesense', $noticeargs),
-                    'notifywarning'
-                );
-            } else if (get_config('search_typesense', 'stemming_reindex_needed')) {
-                unset_config('stemming_reindex_needed', 'search_typesense');
+                if ($tsengine->is_stemming_enabled() && !$hasstem) {
+                    echo $OUTPUT->notification(
+                        get_string('stemming_reindex_notice', 'search_typesense', $noticeargs),
+                        'notifywarning'
+                    );
+                } else if (!$tsengine->is_stemming_enabled() && $hasstem) {
+                    echo $OUTPUT->notification(
+                        get_string('stemming_disabled_still_active_notice', 'search_typesense', $noticeargs),
+                        'notifyinfo'
+                    );
+                } else if ($hasstem && get_config('search_typesense', 'stemming_reindex_needed')) {
+                    unset_config('stemming_reindex_needed', 'search_typesense');
+                }
             }
         }
     } catch (\Throwable $e) {

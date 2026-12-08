@@ -113,7 +113,7 @@ if ($ADMIN->fulltree) {
         !empty(get_config('search_typesense', 'stemming_reindex_needed'))
     ) {
         $noticeargs = (object)[
-            'reindexurl' => (new moodle_url('/search/engine/typesense/reindex_areas.php'))->out(false),
+            'searchareasurl' => (new moodle_url('/admin/searchareas.php'))->out(false),
             'healthurl' => (new moodle_url('/search/engine/typesense/health.php'))->out(false),
         ];
         $matchingdesc .= html_writer::div(
@@ -162,7 +162,7 @@ if ($ADMIN->fulltree) {
         'search_typesense/typotokensthreshold',
         new lang_string('typotokensthreshold', 'search_typesense'),
         new lang_string('typotokensthreshold_desc', 'search_typesense'),
-        '10',
+        '1',
         ['1' => '1', '5' => '5', '10' => '10', '25' => '25', '100' => '100']
     ));
 
